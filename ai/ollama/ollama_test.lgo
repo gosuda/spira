@@ -936,10 +936,10 @@ func TestRunKeepsLargeIntegersThroughOllama(t *testing.T) {
 }
 
 type runSequence struct {
-	first  string
-	final  string
-	seen   sync.Locked[[]string]
-	calls  atomic.Int64
+	first string
+	final string
+	seen  sync.Locked[[]string]
+	calls sync.Locked[int]
 }
 
 func (s *runSequence) serve(t *testing.T) *httptest.Server {
@@ -957,10 +957,14 @@ func (s *runSequence) serve(t *testing.T) *httptest.Server {
 			*bodies = append(*bodies, string(raw))
 		})
 		w.Header().Set("Content-Type", "application/json")
-		next := s.first
-		if s.calls.Add(1) > 1 {
-			next = s.final
-		}
+		var next string
+		s.calls.WithLock(func(count *int) {
+			*count++
+			next = s.first
+			if *count > 1 {
+				next = s.final
+			}
+		})
 		if _, err := io.WriteString(w, next); err != nil {
 			t.Errorf("server write: %v", err)
 		}
