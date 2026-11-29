@@ -450,7 +450,13 @@ func shiftIntegralDigits(parts integralParts) (string, bool) {
 		return stripLeadingZeros(digits + zeros(shift)), true
 	}
 	cut := -shift
-	if len(digits) <= cut || !allZeros(digits[len(digits)-cut:]) {
+	if len(digits) <= cut {
+		if allZeros(digits) {
+			return "0", true
+		}
+		return "", false
+	}
+	if !allZeros(digits[len(digits)-cut:]) {
 		return "", false
 	}
 	return stripLeadingZeros(digits[:len(digits)-cut]), true

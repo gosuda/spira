@@ -624,6 +624,9 @@ func TestToolOfAcceptsIntegralDecimalsAndExponents(t *testing.T) {
 		{"negative exponent", `{"n":-2e2}`, -200},
 		{"decimal", `{"n":1000.0}`, 1000},
 		{"plain", `{"n":42}`, 42},
+		{"zero exponent", `{"n":0e-1}`, 0},
+		{"zero decimal exponent", `{"n":0.0e-1}`, 0},
+		{"zero long fraction exponent", `{"n":0.00e-2}`, 0},
 	}
 	for _, c := range cases {
 		var seen bigArgs
