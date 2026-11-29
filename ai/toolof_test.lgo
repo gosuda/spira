@@ -644,6 +644,35 @@ func TestToolOfAcceptsIntegralDecimalsAndExponents(t *testing.T) {
 	}
 }
 
+func TestToolOfKeepsTheLastRepeatedIntegralNumber(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want int64
+	}{
+		{`{"n":1,"n":2.0}`, 2},
+		{`{"n":1,"n":1e3}`, 1000},
+	} {
+		var seen bigArgs
+		var ran bool
+		tool := ai.ToolOf[bigArgs]("big", "Take a big integer.", func(ctx context.Context, in bigArgs) (string, error) {
+			seen = in
+			ran = true
+			return "ok", nil
+		})
+		if _, err := tool.Call(t.Context(), c.raw); err != nil {
+			t.Fatalf("ToolOf repeated integral %s: %v", c.raw, err)
+			return
+		}
+		if !ran {
+			t.Fatalf("ToolOf repeated integral %s: the function did not run", c.raw)
+			return
+		}
+		if seen.N != c.want {
+			t.Fatalf("ToolOf repeated integral %s = %d, want %d", c.raw, seen.N, c.want)
+		}
+	}
+}
+
 func TestToolOfRejectsFractionsAndOverflowInIntegerFields(t *testing.T) {
 	for _, raw := range []string{`{"n":1.5}`, `{"n":1e400}`, `{"n":"1e3"}`} {
 		var ran bool
