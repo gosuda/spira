@@ -654,6 +654,35 @@ func TestToolOfRejectsFractionsAndOverflowInIntegerFields(t *testing.T) {
 	}
 }
 
+func TestToolOfRejectsMalformedNumbersWithoutRunning(t *testing.T) {
+	for _, raw := range []string{`{"n":01}`, `{"n":01.0}`, `{"n":-01e0}`} {
+		var ran bool
+		tool := ai.ToolOf[bigArgs]("big", "Take a big integer.", func(ctx context.Context, in bigArgs) (string, error) {
+			ran = true
+			return "ok", nil
+		})
+		if _, err := tool.Call(t.Context(), raw); err == nil {
+			t.Fatalf("ToolOf %s: expected an error", raw)
+			return
+		}
+		if ran {
+			t.Fatalf("ToolOf %s: the function ran", raw)
+		}
+	}
+	var rootRan bool
+	root := ai.ToolOf[int64]("n", "Take an integer.", func(ctx context.Context, in int64) (string, error) {
+		rootRan = true
+		return "ok", nil
+	})
+	if _, err := root.Call(t.Context(), "01"); err == nil {
+		t.Fatal("ToolOf root 01: expected an error")
+		return
+	}
+	if rootRan {
+		t.Fatal("ToolOf root 01: the function ran")
+	}
+}
+
 func TestToolOfAcceptsAnIntegralExponentAtTheRoot(t *testing.T) {
 	var seen int64
 	tool := ai.ToolOf[int64]("n", "Take an integer.", func(ctx context.Context, in int64) (string, error) {

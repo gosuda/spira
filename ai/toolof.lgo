@@ -246,6 +246,9 @@ func RecodeToolValue(dst any, v jsontext.Value) error {
 }
 
 func CanonicalIntegralNumbers(v jsontext.Value) jsontext.Value {
+	if !v.IsValid() {
+		return v
+	}
 	raw := []byte(v)
 	var out []byte
 	i := 0
