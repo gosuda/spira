@@ -407,8 +407,8 @@ func toolCallOf(call ai.ToolCall) (wireToolCall, error) {
 		trimmed = "{}"
 	}
 	args := jsontext.Value(trimmed)
-	if !args.IsValid() {
-		return wireToolCall{}, fmt.Errorf("ai/ollama: tool call %s: arguments are not JSON: %s", call.Name, trimmed)
+	if args.Kind() != jsontext.KindBeginObject || !args.IsValid() {
+		return wireToolCall{}, fmt.Errorf("ai/ollama: tool call %s: arguments are not a JSON object: %s", call.Name, trimmed)
 	}
 	return wireToolCall{ID: call.ID, Function: wireToolFunction{Name: call.Name, Arguments: args}}, nil
 }

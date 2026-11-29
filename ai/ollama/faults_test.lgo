@@ -75,6 +75,27 @@ func TestBadToolSchemaIsAnInvalidRequest(t *testing.T) {
 	}
 }
 
+func TestNonObjectToolArgumentsAreAnInvalidRequest(t *testing.T) {
+	rec := &recorder{}
+	srv := rec.serve(t, http.StatusOK, "application/json", `{"model":"llama3.2","message":{"role":"assistant","content":"hi"},"done":true,"done_reason":"stop"}`)
+	c := testClient(srv)
+	for _, raw := range []string{`[]`, `42`, `"text"`} {
+		_, err := c.Chat(context.Background(), ai.Request{
+			Model: "llama3.2",
+			Messages: []ai.Message{{Role: ai.RoleAssistant, Parts: []ai.Part{
+				ai.ToolCall{ID: "c1", Name: "getWeather", Arguments: raw},
+			}}},
+		})
+		if err == nil || !errors.Is(err, ollama.ErrInvalidRequest) {
+			t.Fatalf("arguments %s: err = %v, want the invalid request fault", raw, err)
+			return
+		}
+	}
+	if rec.count() != 0 {
+		t.Fatalf("non-object tool arguments reached the provider: %d requests", rec.count())
+	}
+}
+
 func TestProviderErrorFieldIsAProviderError(t *testing.T) {
 	srv := httptest.NewServer(serveBody(t, http.StatusOK, "application/json", `{"model":"llama3.2","error":"model gone"}`))
 	defer srv.Close()
