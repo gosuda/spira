@@ -51,6 +51,7 @@ type Settings struct {
 	ModelURL   string = ""                           `env:"SPIRA_MODEL_URL"`
 	ModelName  string = ""                           `env:"SPIRA_MODEL_NAME"`
 	ModelKey   string = ""                           `env:"SPIRA_MODEL_KEY"`
+	EmbedModel string = ""                           `env:"SPIRA_EMBED_MODEL"`
 }
 
 type Application struct {
@@ -272,7 +273,12 @@ func productDocument(product store.Product) rag.Document {
 
 func mountAssist(ctx context.Context, router *web.Router, p shopParts) error {
 	brain := &openai.Client{BaseURL: p.settings.ModelURL, Model: p.settings.ModelName, Key: p.settings.ModelKey, Policy: resilience.Policy{Timeout: 30 * time.Second}}
-	catalog := &rag.Memory{Embed: brain}
+	embedModel := p.settings.ModelName
+	if p.settings.EmbedModel != "" {
+		embedModel = p.settings.EmbedModel
+	}
+	embed := &openai.Client{BaseURL: p.settings.ModelURL, Model: embedModel, Key: p.settings.ModelKey, Policy: resilience.Policy{Timeout: 30 * time.Second}}
+	catalog := &rag.Memory{Embed: embed}
 	feature := &assist.Feature{Model: brain, Catalog: catalog}
 	feature.Register(router)
 	if p.settings.ModelURL == "" {

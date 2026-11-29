@@ -168,13 +168,13 @@ func TestAssistAnswersFromSeededCatalog(t *testing.T) {
 			t.Errorf("stop fixture pool: %v", err)
 		}
 	}()
-	model := serveEchoModel(t)
+	model := serveEchoModel(t, "echo-1", "echo-embed-1")
 	defer model.Close()
 	settings := startupSettings(port)
 	settings.DSN = dsn
 	settings.ModelURL = model.URL
 	settings.ModelName = "echo-1"
-	settings.ModelKey = "test-key"
+	settings.EmbedModel = "echo-embed-1"
 	_, token, stop := launchShop(t, settings)
 	defer stop()
 	pollAdminUp(t, settings.PublicURL, token)
@@ -247,7 +247,7 @@ func postAssistAsk(t *testing.T, publicURL string, query string) string {
 	return string(raw)
 }
 
-func serveEchoModel(t *testing.T) *httptest.Server {
+func serveEchoModel(t *testing.T, chatModel string, embedModel string) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
@@ -257,40 +257,57 @@ func serveEchoModel(t *testing.T) *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/embeddings":
-			writeEchoEmbeddings(t, w, raw)
+			writeEchoEmbeddings(t, w, raw, embedModel)
 		case "/chat/completions":
-			writeEchoChat(t, w, raw)
+			writeEchoChat(t, w, raw, chatModel)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 }
 
-func writeEchoEmbeddings(t *testing.T, w http.ResponseWriter, raw []byte) {
+func writeEchoEmbeddings(t *testing.T, w http.ResponseWriter, raw []byte, wantModel string) {
 	t.Helper()
 	var req struct {
+		Model string   `json:"model"`
 		Input []string `json:"input"`
 	}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		t.Errorf("model embeddings input: %v", err)
 	}
+	if req.Model != wantModel {
+		t.Errorf("model embeddings model = %q, want %q", req.Model, wantModel)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	entries := make([]string, 0, len(req.Input))
 	for i := range req.Input {
 		entries = append(entries, fmt.Sprintf(`{"object":"embedding","embedding":[1,0],"index":%d}`, i))
 	}
-	body := `{"object":"list","data":[` + strings.Join(entries, ",") + `],"model":"echo-1","usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}`
+	body := `{"object":"list","data":[` + strings.Join(entries, ",") + `],"model":"` + wantModel + `","usage":{"prompt_tokens":1,"completion_tokens":0,"total_tokens":1}}`
 	if _, err := io.WriteString(w, body); err != nil {
 		t.Errorf("model embeddings write: %v", err)
 	}
 }
 
-func writeEchoChat(t *testing.T, w http.ResponseWriter, raw []byte) {
+func writeEchoChat(t *testing.T, w http.ResponseWriter, raw []byte, wantModel string) {
 	t.Helper()
+	var head struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		t.Errorf("model chat input: %v", err)
+	}
+	if head.Model != wantModel {
+		t.Errorf("model chat model = %q, want %q", head.Model, wantModel)
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	content, err := json.Marshal(lastUserText(raw))
 	if err != nil {
 		t.Errorf("model chat content: %v", err)
 	}
-	body := `{"id":"chatcmpl-echo","object":"chat.completion","created":1694268190,"model":"echo-1",` +
+	body := `{"id":"chatcmpl-echo","object":"chat.completion","created":1694268190,"model":"` + wantModel + `",` +
 		`"choices":[{"index":0,"message":{"role":"assistant","content":` + string(content) + `},"finish_reason":"stop"}],` +
 		`"usage":{"prompt_tokens":9,"completion_tokens":12,"total_tokens":21}}`
 	if _, err := io.WriteString(w, body); err != nil {
