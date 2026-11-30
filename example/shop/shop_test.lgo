@@ -132,3 +132,16 @@ func TestProductDocumentFormatsDollars(t *testing.T) {
 		t.Fatalf("document text = %q, want %q", doc.Text, "Widget costs $12.99 with 10 in stock")
 	}
 }
+
+func TestPriceNodeCarriesFormattedDollars(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var sb strings.Builder
+	if err := view.Render(ctx, &sb, layout.Price(1299)); err != nil {
+		t.Fatalf("render price: %v", err)
+		return
+	}
+	if want := layout.FormatPrice(1299); !strings.Contains(sb.String(), want) {
+		t.Fatalf("price node = %q, want it to carry %q", sb.String(), want)
+	}
+}
