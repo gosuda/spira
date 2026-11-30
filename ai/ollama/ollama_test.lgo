@@ -989,7 +989,7 @@ func runBigIntTool(t *testing.T, c *ollama.Client) (int64, bool) {
 		ran = true
 		return "ok", nil
 	})
-	reply, err := ai.Run(context.Background(), c, ai.Request{
+	reply, err := ai.Run(t.Context(), c, ai.Request{
 		Model:    "llama3.2",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "How big?"}}}},
 		Tools:    []ai.Tool{tool},
