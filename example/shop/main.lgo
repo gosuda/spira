@@ -267,7 +267,7 @@ func seedAssistCatalog(ctx context.Context, pool *db.Pool, catalog *rag.Memory) 
 func productDocument(product store.Product) rag.Document {
 	return rag.Document{
 		ID:   fmt.Sprintf("p-%d", int64(product.ID)),
-		Text: fmt.Sprintf("%s costs %d with %d in stock", product.Name, product.Price, product.Stock),
+		Text: fmt.Sprintf("%s costs %s with %d in stock", product.Name, layout.FormatPrice(product.Price), product.Stock),
 	}
 }
 

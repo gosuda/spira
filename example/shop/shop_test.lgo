@@ -14,6 +14,7 @@ import (
 	"github.com/gosuda/spira/db"
 	shopmain "github.com/gosuda/spira/example/shop"
 	shopdb "github.com/gosuda/spira/example/shop/db"
+	"github.com/gosuda/spira/example/shop/db/store"
 	"github.com/gosuda/spira/example/shop/cart"
 	"github.com/gosuda/spira/example/shop/catalog"
 	"github.com/gosuda/spira/example/shop/layout"
@@ -121,5 +122,13 @@ func TestIslandsServeWasmWithContentType(t *testing.T) {
 	}
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Fatalf("cache control = %q, want no-cache", cc)
+	}
+}
+
+func TestProductDocumentFormatsDollars(t *testing.T) {
+	product := store.Product{ID: 1, Name: "Widget", Price: 1299, Stock: 10}
+	doc := shopmain.ProductDocumentForTest(product)
+	if doc.Text != "Widget costs $12.99 with 10 in stock" {
+		t.Fatalf("document text = %q, want %q", doc.Text, "Widget costs $12.99 with 10 in stock")
 	}
 }

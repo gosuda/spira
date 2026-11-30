@@ -4,9 +4,11 @@ import (
 	"context"
 
 	"github.com/gosuda/spira/admin"
+	"github.com/gosuda/spira/ai/rag"
 	"github.com/gosuda/spira/asset"
 	"github.com/gosuda/spira/config"
 	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/example/shop/db/store"
 	"github.com/gosuda/spira/job"
 	"github.com/gosuda/spira/view"
 	"github.com/gosuda/spira/web"
@@ -22,4 +24,8 @@ func BuildRouterForTest(pool *db.Pool, assets *asset.Manifest, tags view.Node, d
 
 func LoadShopSettingsForTest(source config.Source) (Settings, error) {
 	return loadShopSettings(source)
+}
+
+func ProductDocumentForTest(product store.Product) rag.Document {
+	return productDocument(product)
 }
