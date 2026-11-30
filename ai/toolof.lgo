@@ -440,6 +440,12 @@ func takeExponent(tok string, i int) (int, bool, int, bool) {
 	return exp, true, i, true
 }
 
+// maxCanonicalIntegralDigits bounds the significant digits of a rewritten
+// integral token to the width of uint64, the widest integer type a tool
+// argument supports. A longer expansion cannot decode into any integer
+// field, so the token stays verbatim and decoding reports it.
+const maxCanonicalIntegralDigits = 20
+
 func shiftIntegralDigits(parts integralParts) (string, bool) {
 	if parts.exp > 10000 || parts.exp < -10000 {
 		return "", false
@@ -447,6 +453,12 @@ func shiftIntegralDigits(parts integralParts) (string, bool) {
 	digits := parts.intPart + parts.fracPart
 	shift := parts.exp - len(parts.fracPart)
 	if shift >= 0 {
+		if allZeros(digits) {
+			return "0", true
+		}
+		if len(stripLeadingZeros(digits))+shift > maxCanonicalIntegralDigits {
+			return "", false
+		}
 		return stripLeadingZeros(digits + zeros(shift)), true
 	}
 	cut := -shift

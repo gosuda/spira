@@ -2,6 +2,7 @@ package ai_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
 	"net/http"
@@ -731,5 +732,52 @@ func TestToolOfAcceptsAnIntegralExponentAtTheRoot(t *testing.T) {
 	}
 	if seen != 1000 {
 		t.Fatalf("ToolOf root exponent = %d, want 1000", seen)
+	}
+}
+
+func TestToolOfBoundsIntegralTokenExpansion(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"ids":[`)
+	for i := 0; i < 1000; i++ {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString("1e9999")
+	}
+	b.WriteString(`]}`)
+	raw := b.String()
+	out := ai.CanonicalIntegralNumbers(jsontext.Value(raw))
+	if string(out) != raw {
+		t.Fatalf("CanonicalIntegralNumbers grew %d bytes to %d bytes", len(raw), len(out))
+	}
+}
+
+func TestToolOfRejectsAnOversizedExponentWithoutRunning(t *testing.T) {
+	var ran bool
+	tool := ai.ToolOf[bigArgs]("big", "Take a big integer.", func(ctx context.Context, in bigArgs) (string, error) {
+		ran = true
+		return "ok", nil
+	})
+	if _, err := tool.Call(t.Context(), `{"n":1e9999}`); err == nil {
+		t.Fatal("ToolOf oversized exponent: expected an error")
+		return
+	}
+	if ran {
+		t.Fatal("ToolOf oversized exponent: the function ran")
+	}
+}
+
+func TestToolOfAcceptsAnAllZeroHugeExponent(t *testing.T) {
+	var seen bigArgs
+	tool := ai.ToolOf[bigArgs]("big", "Take a big integer.", func(ctx context.Context, in bigArgs) (string, error) {
+		seen = in
+		return "ok", nil
+	})
+	if _, err := tool.Call(t.Context(), `{"n":0e10000}`); err != nil {
+		t.Fatalf("ToolOf all-zero huge exponent: %v", err)
+		return
+	}
+	if seen.N != 0 {
+		t.Fatalf("ToolOf all-zero huge exponent = %d, want 0", seen.N)
 	}
 }
