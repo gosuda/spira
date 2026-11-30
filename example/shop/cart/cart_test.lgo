@@ -49,7 +49,9 @@ func openPool(t *testing.T, opts ...db.PoolOptions) *db.Pool? {
 	}
 	seedProducts(t, pool)
 	t.Cleanup(func() {
-		if err := pool.Stop(context.Background()); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := pool.Stop(stopCtx); err != nil {
 			t.Errorf("stop: %v", err)
 		}
 	})
@@ -335,7 +337,7 @@ type poolHold struct {
 
 func holdPoolConn(t *testing.T, ctx context.Context, hold poolHold) {
 	t.Helper()
-	if _, err := db.InTx[int](context.Background(), hold.pool, func(tx *db.Tx) (int, error) {
+	if _, err := db.InTx[int](ctx, hold.pool, func(tx *db.Tx) (int, error) {
 		close(hold.acquired)
 		select {
 		case <-hold.release:
