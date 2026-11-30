@@ -58,7 +58,9 @@ func openPool(t *testing.T) *db.Pool? {
 		return nil
 	}
 	t.Cleanup(func() {
-		if err := pool.Stop(context.Background()); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := pool.Stop(stopCtx); err != nil {
 			t.Errorf("stop: %v", err)
 		}
 	})
