@@ -14,6 +14,7 @@ import (
 	"github.com/gosuda/spira/db"
 	shopmain "github.com/gosuda/spira/example/shop"
 	shopdb "github.com/gosuda/spira/example/shop/db"
+	"github.com/gosuda/spira/example/shop/db/store"
 	"github.com/gosuda/spira/example/shop/cart"
 	"github.com/gosuda/spira/example/shop/catalog"
 	"github.com/gosuda/spira/example/shop/layout"
@@ -57,7 +58,9 @@ func openPool(t *testing.T) *db.Pool? {
 		return nil
 	}
 	t.Cleanup(func() {
-		if err := pool.Stop(context.Background()); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := pool.Stop(stopCtx); err != nil {
 			t.Errorf("stop: %v", err)
 		}
 	})
@@ -121,5 +124,26 @@ func TestIslandsServeWasmWithContentType(t *testing.T) {
 	}
 	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
 		t.Fatalf("cache control = %q, want no-cache", cc)
+	}
+}
+
+func TestProductDocumentFormatsDollars(t *testing.T) {
+	product := store.Product{ID: 1, Name: "Widget", Price: 1299, Stock: 10}
+	doc := shopmain.ProductDocumentForTest(product)
+	if doc.Text != "Widget costs $12.99 with 10 in stock" {
+		t.Fatalf("document text = %q, want %q", doc.Text, "Widget costs $12.99 with 10 in stock")
+	}
+}
+
+func TestPriceNodeCarriesFormattedDollars(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var sb strings.Builder
+	if err := view.Render(ctx, &sb, layout.Price(1299)); err != nil {
+		t.Fatalf("render price: %v", err)
+		return
+	}
+	if want := layout.FormatPrice(1299); !strings.Contains(sb.String(), want) {
+		t.Fatalf("price node = %q, want it to carry %q", sb.String(), want)
 	}
 }

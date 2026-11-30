@@ -44,8 +44,12 @@ func Nav() view.Node {
 	)
 }
 
+func FormatPrice(cents int64) string {
+	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
+}
+
 func Price(cents int64) view.Node {
-	return view.Span(view.T(fmt.Sprintf("$%d.%02d", cents/100, cents%100)))
+	return view.Span(view.T(FormatPrice(cents)))
 }
 
 func AddForm(productID string, productName string, quantity string, errs validate.Errors) view.Node {
