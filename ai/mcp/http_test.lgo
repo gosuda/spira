@@ -104,16 +104,18 @@ func TestHTTPTransportNorms(t *testing.T) {
 	server := httptest.NewServer(spy.handler(t))
 	defer server.Close()
 	c := mcp.NewClient(mcp.NewHTTP(server.URL, server.Client()))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	defer func() {
 		if err := c.Close(); err != nil {
 			t.Errorf("close client: %v", err)
 		}
 	}()
-	if err := c.Initialize(context.Background()); err != nil {
+	if err := c.Initialize(ctx); err != nil {
 		t.Fatalf("initialize: %v", err)
 		return
 	}
-	if _, err := c.Tools(context.Background()); err != nil {
+	if _, err := c.Tools(ctx); err != nil {
 		t.Fatalf("tools: %v", err)
 		return
 	}
@@ -148,16 +150,18 @@ func TestHTTPStreamResponse(t *testing.T) {
 	server := httptest.NewServer(spy.handler(t))
 	defer server.Close()
 	c := mcp.NewClient(mcp.NewHTTP(server.URL, server.Client()))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	defer func() {
 		if err := c.Close(); err != nil {
 			t.Errorf("close client: %v", err)
 		}
 	}()
-	if err := c.Initialize(context.Background()); err != nil {
+	if err := c.Initialize(ctx); err != nil {
 		t.Fatalf("initialize: %v", err)
 		return
 	}
-	tools, err := c.Tools(context.Background())
+	tools, err := c.Tools(ctx)
 	if err != nil {
 		t.Fatalf("tools over a stream: %v", err)
 		return
@@ -256,7 +260,8 @@ func TestHTTPReplyIDMismatch(t *testing.T) {
             t.Errorf("close transport: %v", err)
         }
     }()
-    ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	if _, err := transport.Request(ctx, mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("5"), Method: "tools/list"}); err == nil {
 		t.Fatal("accepted a reply numbered 4 for request 5")
 	} else if !strings.Contains(err.Error(), "does not match") {
@@ -315,7 +320,9 @@ func TestHTTPRequestKeepsTheStatusOfACutBody(t *testing.T) {
 			t.Errorf("close client: %v", err)
 		}
 	}()
-	_, err := c.Call(context.Background(), "get_weather", "{}")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := c.Call(ctx, "get_weather", "{}")
 	if err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("err = %v, want the 400 rejection", err)
 		return
@@ -337,7 +344,9 @@ func TestHTTPNotifyKeepsTheStatusOfACutBody(t *testing.T) {
 			t.Errorf("close transport: %v", err)
 		}
 	}()
-	err := inner.Notify(context.Background(), mcp.Envelope{JSONRPC: "2.0", Method: "notifications/initialized"})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	err := inner.Notify(ctx, mcp.Envelope{JSONRPC: "2.0", Method: "notifications/initialized"})
 	if err == nil || !strings.Contains(err.Error(), "400") {
 		t.Fatalf("err = %v, want the 400 rejection", err)
 		return
@@ -421,7 +430,9 @@ func TestHTTPKeepsStatusOnCutJSONRPCError(t *testing.T) {
 			t.Errorf("close client: %v", err)
 		}
 	}()
-	_, err := c.Call(context.Background(), "get_weather", "{}")
+	reqCtx, reqCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer reqCancel()
+	_, err := c.Call(reqCtx, "get_weather", "{}")
 	if err == nil {
 		t.Fatalf("request err = nil, want the 400 cut reply")
 		return
@@ -434,7 +445,9 @@ func TestHTTPKeepsStatusOnCutJSONRPCError(t *testing.T) {
 			t.Errorf("close transport: %v", err)
 		}
 	}()
-	notifyErr := inner.Notify(context.Background(), mcp.Envelope{JSONRPC: "2.0", Method: "notifications/initialized"})
+	notifyCtx, notifyCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer notifyCancel()
+	notifyErr := inner.Notify(notifyCtx, mcp.Envelope{JSONRPC: "2.0", Method: "notifications/initialized"})
 	if notifyErr == nil {
 		t.Fatalf("notify err = nil, want the 400 cut reply")
 		return

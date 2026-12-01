@@ -1,7 +1,6 @@
 package asset_test
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +66,7 @@ func loadManifest(t *testing.T) *asset.Manifest {
 func renderTags(t *testing.T, n view.Node) string {
 	t.Helper()
 	var b strings.Builder
-	if err := view.Render(context.Background(), &b, n); err != nil {
+	if err := view.Render(t.Context(), &b, n); err != nil {
 		t.Fatalf("Render: %v", err)
 		return ""
 	}

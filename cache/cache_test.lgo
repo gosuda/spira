@@ -868,7 +868,7 @@ func TestRestartedWaiterWithAnEndedContextDoesNotLoad(t *testing.T) {
 	c := cache.NewMemory[string, int](4, time.Minute)
 	leaderCtx, leaderCancel := context.WithCancel(context.Background())
 	defer leaderCancel()
-	waiterCtx := &endedBeforeAdmission{Context: context.Background()}
+	waiterCtx := &endedBeforeAdmission{Context: t.Context()}
 	var calls atomic.Int64
 	load := func(lctx context.Context) (int, error) {
 		if calls.Add(1) > 1 {

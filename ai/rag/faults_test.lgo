@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/spira/ai/openai"
 	"github.com/gosuda/spira/ai/rag"
@@ -50,7 +51,9 @@ func refusingStore(t *testing.T, secret string) *rag.Memory {
 func TestRAGFaultStoreFailed(t *testing.T) {
 	secret := "sk-live-3k8secret"
 	store := refusingStore(t, secret)
-	_, err := store.Search(context.Background(), rag.Search{Query: "q"})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := store.Search(ctx, rag.Search{Query: "q"})
 	if !errors.Is(err, rag.ErrStoreFailed) {
 		t.Fatalf("error = %v, want the rag.store_failed fault", err)
 		return
@@ -68,7 +71,9 @@ func TestRAGFaultsHideSecretsAndHostileText(t *testing.T) {
 	}
 	faulttest.RefuseLeak(t, faulttest.PublicJSON(t, perr), hostile, secret)
 	store := refusingStore(t, secret)
-	_, serr := store.Search(context.Background(), rag.Search{Query: hostile, TopK: -1})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, serr := store.Search(ctx, rag.Search{Query: hostile, TopK: -1})
 	if serr == nil {
 		t.Fatal("a negative TopK must fail")
 		return

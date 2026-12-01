@@ -82,7 +82,7 @@ func hashSessionKey(t *testing.T, id string) string {
 
 func loadSession(t *testing.T, store auth.SessionStore, key string) auth.Principal? {
 	t.Helper()
-	p, err := store.Load(context.Background(), key)
+	p, err := store.Load(t.Context(), key)
 	if err != nil {
 		t.Fatalf("store load %q: %v", key, err)
 		return nil
@@ -438,7 +438,7 @@ func TestFailingDeleteNeverBlocksRequestsWithoutCookie(t *testing.T) {
 func TestMemoryStoreSweepsExpiredEntries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := auth.NewMemoryStore()
-		ctx := context.Background()
+		ctx := t.Context()
 		p := auth.Principal{ID: "u-1", Roles: []string{"user"}}
 		for i := range 100 {
 			if err := store.Save(ctx, fmt.Sprintf("s-%d", i), p, time.Second); err != nil {
@@ -465,7 +465,7 @@ func TestMemoryStoreSweepsExpiredEntries(t *testing.T) {
 func TestMemoryStoreSweepKeepsUnexpiredEntries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := auth.NewMemoryStore()
-		ctx := context.Background()
+		ctx := t.Context()
 		p := auth.Principal{ID: "u-1", Roles: []string{"user"}}
 		if err := store.Save(ctx, "short", p, time.Second); err != nil {
 			t.Fatalf("save short: %v", err)

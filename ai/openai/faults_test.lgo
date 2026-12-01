@@ -1,7 +1,6 @@
 package openai_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -50,12 +49,12 @@ func TestAdversarialSecretsStayOutOfPublicView(t *testing.T) {
 	prompt := hostile + " " + injection + " " + secretPath + " " + key
 	req := ai.Request{Model: "gpt-6-astra", Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: prompt}}}}}
 	secrets := []string{key, hostile, injection, secretPath}
-	_, chatErr := c.Chat(context.Background(), req)
+	_, chatErr := c.Chat(t.Context(), req)
 	if !errors.Is(chatErr, openai.ErrProviderRejected) {
 		t.Fatalf("chat err = %v, want the provider rejection", chatErr)
 	}
 	assertHidesSecrets(t, chatErr, secrets)
-	_, streamErr := gather(c.Stream(context.Background(), req))
+	_, streamErr := gather(c.Stream(t.Context(), req))
 	assertHidesSecrets(t, streamErr, secrets)
 	if !errors.Is(streamErr, openai.ErrProviderRejected) {
 		t.Fatalf("stream err = %v, want the provider rejection", streamErr)
@@ -66,7 +65,7 @@ func TestBadToolSchemaIsAnInvalidRequest(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", completionBody)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 		Tools:    []ai.Tool{{Name: "broken", Description: "broken", Schema: `{"type":`}},

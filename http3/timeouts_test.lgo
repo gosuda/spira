@@ -89,7 +89,7 @@ func TestH3TCPClosesSlowBodyWithinReadTimeout(t *testing.T) {
 		return web.Data{Value: string(data)}, nil
 	})
 	s := &http3.Server{Addr: "127.0.0.1:0", Router: r, ReadTimeout: 300 * time.Millisecond, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	if err := s.Start(t.Context()); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -127,7 +127,7 @@ func TestH3TCPClosesIdleConnectionAfterIdleTimeout(t *testing.T) {
 	r := web.NewRouter()
 	r.Handle("GET", "/hello", h3Hello)
 	s := &http3.Server{Addr: "127.0.0.1:0", Router: r, IdleTimeout: 300 * time.Millisecond, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	if err := s.Start(t.Context()); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}

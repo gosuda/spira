@@ -162,7 +162,7 @@ func TestChatReplies(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", fixture(t, "message-response.json"))
 	c := testClient(srv)
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("Hi, what is your name?")},
@@ -203,7 +203,7 @@ func TestChatRequestWithToolIsTheReferenceOracle(t *testing.T) {
 		Description: "Get the weather of a city",
 		Schema:      `{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`,
 	}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages: []ai.Message{
@@ -232,7 +232,7 @@ func TestChatRequestTurnsToolResultsIntoUserBlocks(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", fixture(t, "message-response.json"))
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages: []ai.Message{
@@ -264,7 +264,7 @@ func TestChatRequestTurnsToolResultsIntoUserBlocks(t *testing.T) {
 func sentMaxTokens(t *testing.T, c *anthropic.Client, rec *recorder) int32 {
 	t.Helper()
 	before := rec.count()
-	if _, err := c.Chat(context.Background(), ai.Request{
+	if _, err := c.Chat(t.Context(), ai.Request{
 		Model:    "claude-opus-5-5",
 		Messages: []ai.Message{userTurn("hi")},
 	}); err != nil {
@@ -298,7 +298,7 @@ func TestSystemMessagesJoinIntoTheSystemField(t *testing.T) {
 	system := func(text string) ai.Message {
 		return ai.Message{Role: ai.RoleSystem, Parts: []ai.Part{ai.Text{Text: text}}}
 	}
-	if _, err := testClient(srv).Chat(context.Background(), ai.Request{
+	if _, err := testClient(srv).Chat(t.Context(), ai.Request{
 		Model:    "claude-opus-5-5",
 		Messages: []ai.Message{system("Answer in one word."), system("  "), userTurn("hi"), system("Use English.")},
 	}); err != nil {
@@ -322,7 +322,7 @@ func TestStreamCollectsTheReferenceReply(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", fixture(t, "stream-plain.txt"))
 	c := testClient(srv)
-	reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{
+	reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("Say hello")},
@@ -364,7 +364,7 @@ func TestStreamToolCallAssemblesFragments(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", fixture(t, "stream-tool.txt"))
 	c := testClient(srv)
-	reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{
+	reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5",
 		MaxTokens: 1024,
 		Messages: []ai.Message{
@@ -463,7 +463,7 @@ data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text
 
 `)
 	c := testClient(srv)
-	_, err := gather(c.Stream(context.Background(), ai.Request{
+	_, err := gather(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("Say hello")},
@@ -474,7 +474,7 @@ data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text
 	if !errors.Is(err, anthropic.ErrProviderStreamCut) {
 		t.Fatalf("error: %v", err)
 	}
-	if _, cerr := ai.Collect(c.Stream(context.Background(), ai.Request{
+	if _, cerr := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("Say hello")},
@@ -489,7 +489,7 @@ func TestStreamErrorEvent(t *testing.T) {
 	c := testClient(srv)
 	var errs []error
 	chunks := 0
-	for _, err := range c.Stream(context.Background(), ai.Request{
+	for _, err := range c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -514,7 +514,7 @@ func TestBadRequestIsFinal(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusBadRequest, "application/json", `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: Field required"}}`)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:    "claude-opus-5-5",
 		Messages: []ai.Message{userTurn("hi")},
 	})
@@ -555,7 +555,7 @@ func TestServerErrorIsRetried(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -598,7 +598,7 @@ func TestRateLimitedIsRetried(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -645,11 +645,11 @@ func TestClientErrorAddsNoResultToTheBreaker(t *testing.T) {
 	c.Policy = resilience.Policy{Timeout: 2 * time.Second, Breaker: &resilience.Breaker{Window: 3, FailureRate: 0.5, OpenFor: time.Hour}}
 	req := ai.Request{Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []ai.Message{userTurn("hi")}}
 	for range statuses {
-		if _, err := c.Chat(context.Background(), req); err == nil {
+		if _, err := c.Chat(t.Context(), req); err == nil {
 			t.Fatal("err=nil, want the failing answer")
 		}
 	}
-	reply, err := c.Chat(context.Background(), req)
+	reply, err := c.Chat(t.Context(), req)
 	if err != nil {
 		t.Fatalf("err = %v, want a reply: two 500 answers and a 400 must not fill a window of three", err)
 		return
@@ -681,7 +681,7 @@ func TestBodyOverTheLimitIsFinal(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -715,7 +715,7 @@ func TestFailingStatusBodyIsCutAtOneMiB(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 30 * time.Second, Retry: resilience.Retry{Attempts: 2}}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -741,7 +741,7 @@ func TestKeyNeverAppearsInError(t *testing.T) {
 	c := testClient(srv)
 	c.Key = "sk-ant-super-secret-value"
 	c.Policy = resilience.Policy{Timeout: 2 * time.Second}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -775,7 +775,7 @@ func partTexts(parts []ai.Part) (reasoning string, text string) {
 func TestThinkingBlockBecomesAReasoningPartAndIsNotSentBack(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", `{"id":"msg_think","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"Two and two.","signature":"c2ln"},{"type":"text","text":"4"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":7}}`)
-	reply, err := testClient(srv).Chat(context.Background(), ai.Request{
+	reply, err := testClient(srv).Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages: []ai.Message{
@@ -847,7 +847,7 @@ data: {"type":"message_stop"}
 func TestStreamThinkingDeltasBecomeOneReasoningPart(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", thinkingStream)
-	reply, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("2+2?")}}))
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("2+2?")}}))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 		return
@@ -865,7 +865,7 @@ func TestStreamRecordThatIsNotJSONIsAnError(t *testing.T) {
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\n\nevent: message_stop\n")
 	var errs []error
 	chunks := 0
-	for _, err := range testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}) {
+	for _, err := range testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}) {
 		chunks++
 		if err != nil {
 			errs = append(errs, err)
@@ -942,7 +942,7 @@ func TestTruncatedFailingBodyKeepsTheStatus(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 2 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}, Breaker: &resilience.Breaker{Window: 1, FailureRate: 0.5, OpenFor: time.Hour}}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -959,7 +959,7 @@ func TestTruncatedFailingBodyKeepsTheStatus(t *testing.T) {
 	if rec.count() != 1 {
 		t.Fatalf("truncated 400 was retried: %d requests", rec.count())
 	}
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1004,7 +1004,7 @@ func TestRedirectToAnotherOriginDropsTheKey(t *testing.T) {
 	}))
 	t.Cleanup(front.Close)
 	c := testClient(front)
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1045,7 +1045,7 @@ func TestRedirectOnTheSameOriginKeepsTheKey(t *testing.T) {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	reply, err := testClient(srv).Chat(context.Background(), ai.Request{
+	reply, err := testClient(srv).Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1099,7 +1099,7 @@ func TestRetryAfterHoldsTheNextAttempt(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 30 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 3 * time.Second}}
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1224,7 +1224,7 @@ func TestEchoedKeyNeverAppearsInError(t *testing.T) {
 	c := testClient(srv)
 	c.Key = "sk-ant-super-secret-value"
 	c.Policy = resilience.Policy{Timeout: 2 * time.Second}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1247,7 +1247,7 @@ func TestStreamErrorEventHidesTheKey(t *testing.T) {
 	c := testClient(srv)
 	c.Key = "sk-ant-super-secret-value"
 	var errs []error
-	for _, err := range c.Stream(context.Background(), ai.Request{
+	for _, err := range c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1287,7 +1287,7 @@ data: {"type":"message_stop"}
 func TestStreamBareToolCallUsesTheStartInput(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", bareToolStream)
-	reply, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("time?")}}))
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("time?")}}))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 		return
@@ -1319,7 +1319,7 @@ data: {"type":"message_stop"}
 `
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", body)
-	reply, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 		return
@@ -1342,7 +1342,7 @@ data: {"type":"message_stop"}
 `
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", body)
-	reply, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 		return
@@ -1376,7 +1376,7 @@ func TestFormatGoesOutAsOutputConfig(t *testing.T) {
 	format := `{"type":"object","properties":{"email":{"type":"string"},"limit":{"default":9007199254740993}},"required":["email"]}`
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", fixture(t, "message-response.json"))
-	_, err := testClient(srv).Chat(context.Background(), ai.Request{
+	_, err := testClient(srv).Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1399,7 +1399,7 @@ func TestFormatGoesOutOnTheStreamToo(t *testing.T) {
 	format := `{"type":"object","properties":{"email":{"type":"string"}},"required":["email"]}`
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", fixture(t, "stream-plain.txt"))
-	_, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{
+	_, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1424,7 +1424,7 @@ func TestFormatGoesOutOnTheStreamToo(t *testing.T) {
 func TestFormatThatIsNotAnObjectIsAnError(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", fixture(t, "message-response.json"))
-	_, err := testClient(srv).Chat(context.Background(), ai.Request{
+	_, err := testClient(srv).Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1441,7 +1441,7 @@ func TestFormatThatIsNotAnObjectIsAnError(t *testing.T) {
 func TestToolReplayKeepsLargeIntegersExact(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", fixture(t, "message-response.json"))
-	_, err := testClient(srv).Chat(context.Background(), ai.Request{
+	_, err := testClient(srv).Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages: []ai.Message{
@@ -1481,7 +1481,7 @@ data: {"type":"message_stop"}
 `
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", body)
-	reply, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 		return
@@ -1516,7 +1516,7 @@ data: {"type":"message_stop"}
 `
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", body)
-	reply, err := ai.Collect(testClient(srv).Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 		return
@@ -1599,7 +1599,7 @@ func TestRetryAfterLeavesACallerFaultFinal(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1638,7 +1638,7 @@ func TestKeyStraddlingTheCutIsRedacted(t *testing.T) {
 	c := testClient(srv)
 	c.Key = key
 	c.Policy = resilience.Policy{Timeout: 30 * time.Second}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1674,7 +1674,7 @@ func TestStreamMakesOneAttemptOnAFailingStatus(t *testing.T) {
 	srv := rec.serve(t, http.StatusBadRequest, "application/json", `{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}}
-	_, err := gather(c.Stream(context.Background(), ai.Request{
+	_, err := gather(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1718,7 +1718,7 @@ func TestStreamRetriesARateLimitedAnswerBeforeAnyEvent(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 20 * time.Millisecond}}
-	reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{
+	reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("Say hello")},
@@ -1739,7 +1739,7 @@ func TestStreamDoesNotRetryAfterOneEvent(t *testing.T) {
 	rec := &recorder{}
 	body := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_mid\",\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", body)
-	_, err := gather(cWithRetry(srv).Stream(context.Background(), ai.Request{
+	_, err := gather(cWithRetry(srv).Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1776,7 +1776,7 @@ func TestStreamTruncatedFailingBodyKeepsTheStatus(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}}
-	_, err := gather(c.Stream(context.Background(), ai.Request{
+	_, err := gather(c.Stream(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -1889,7 +1889,7 @@ func TestChatBodyOverLimitWithCutConnectionIsFinal(t *testing.T) {
 	var calls atomic.Int64
 	transport := &cutTransport{calls: &calls, total: (1 << 20) + 1, cut: io.ErrUnexpectedEOF}
 	c := &anthropic.Client{BaseURL: "http://anthropic.invalid", Key: "test-key", HTTP: &http.Client{Transport: transport}, Policy: resilience.Policy{Timeout: 2 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}}}
-	_, err := c.Chat(context.Background(), ai.Request{Model: "claude-opus-5-5"})
+	_, err := c.Chat(t.Context(), ai.Request{Model: "claude-opus-5-5"})
 	if err == nil || !errors.Is(err, anthropic.ErrProviderTooLarge) {
 		t.Fatalf("err = %v, want the size limit of 1 MiB", err)
 	}
@@ -2011,7 +2011,7 @@ func TestStreamStopsAtTheLineBound(t *testing.T) {
 	srv, httpClient := pipeServer(t, endlessHandler(&written, strings.Repeat("x", 512)))
 	c := &anthropic.Client{BaseURL: srv.URL, Key: "test-key", HTTP: httpClient, Policy: resilience.Policy{Timeout: 2 * time.Second}, MaxLine: lineBound}
 
-	_, errs := streamOutcome(c.Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	_, errs := streamOutcome(c.Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 	srv.Close()
 
 	if len(errs) != 1 || !errors.Is(errs[0], anthropic.ErrProviderTooLarge) {
@@ -2031,7 +2031,7 @@ func TestStreamStopsAtTheStreamBound(t *testing.T) {
 	srv, httpClient := pipeServer(t, endlessHandler(&written, helloDelta))
 	c := &anthropic.Client{BaseURL: srv.URL, Key: "test-key", HTTP: httpClient, Policy: resilience.Policy{Timeout: 2 * time.Second}, MaxStream: streamBound}
 
-	chunks, errs := streamOutcome(c.Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	chunks, errs := streamOutcome(c.Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 	srv.Close()
 
 	if len(errs) != 1 || !errors.Is(errs[0], anthropic.ErrProviderTooLarge) {
@@ -2068,7 +2068,7 @@ func TestStreamOutlivesTheHeadAttempt(t *testing.T) {
 	})
 	c := &anthropic.Client{BaseURL: srv.URL, Key: "test-key", HTTP: httpClient, Policy: resilience.Policy{Timeout: 2 * time.Second}}
 
-	reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
+	reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("hi")}}))
 
 	if err != nil {
 		t.Fatalf("a stream longer than the bytes that came with the headers failed: %v", err)
@@ -2167,7 +2167,7 @@ func TestStreamZeroTimeoutUsesFallbackBound(t *testing.T) {
 	for _, timeout := range []time.Duration{0, -time.Second} {
 		c := testClient(srv)
 		c.Policy = resilience.Policy{Timeout: timeout}
-		reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("Say hello")}}))
+		reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("Say hello")}}))
 		if err != nil {
 			t.Fatalf("stream with timeout %v failed: %v", timeout, err)
 			return
@@ -2212,7 +2212,7 @@ func TestStreamAttemptTimeoutComesFromPolicy(t *testing.T) {
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 300 * time.Millisecond}
 	start := time.Now()
-	_, err := ai.Collect(c.Stream(context.Background(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("Say hello")}}))
+	_, err := ai.Collect(c.Stream(t.Context(), ai.Request{Model: "claude-opus-5-5", Messages: []ai.Message{userTurn("Say hello")}}))
 	elapsed := time.Since(start)
 	if err == nil || !errors.Is(err, resilience.ErrTimeout) {
 		t.Fatalf("slow head error = %v, want the resilience timeout", err)

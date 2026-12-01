@@ -17,7 +17,7 @@ import (
 func loginShopper(t *testing.T, base string, name string, password string) string {
 	t.Helper()
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+"/account/login", strings.NewReader("user="+name+"&password="+password))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/account/login", strings.NewReader("user="+name+"&password="+password))
 	if err != nil {
 		t.Fatalf("new login request: %v", err)
 		return ""
@@ -62,7 +62,7 @@ func registryStatus(t *testing.T, call registryCall) int {
 	if call.body != nil {
 		reader = bytes.NewReader(call.body)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), call.method, call.url, reader)
+	req, err := http.NewRequestWithContext(t.Context(), call.method, call.url, reader)
 	if err != nil {
 		t.Fatalf("new registry request: %v", err)
 		return 0

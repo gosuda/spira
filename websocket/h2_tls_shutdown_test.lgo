@@ -204,13 +204,15 @@ type tlsH2SessionResult struct {
 }
 
 func TestTLSHTTP2WebSocketStopClosesBlockedRead(t *testing.T) {
+	readCtx, readCancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer readCancel()
 	reading := make(chan struct{})
 	finished := make(chan tlsH2SessionResult, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var result tlsH2SessionResult
 		result.serveErr = websocket.Serve(w, r, websocket.Config{}, func(c *websocket.Conn) error {
 			close(reading)
-			_, _, result.readErr = c.Next(context.Background())
+			_, _, result.readErr = c.Next(readCtx)
 			return result.readErr
 		})
 		select {
