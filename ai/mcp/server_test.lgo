@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"encoding/json/jsontext"
 
@@ -461,7 +462,8 @@ func TestMountClientServer(t *testing.T) {
 			t.Errorf("close client: %v", cerr)
 		}
 	}()
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	if err := c.Initialize(ctx); err != nil {
 		t.Fatalf("initialize: %v", err)
 		return
@@ -526,8 +528,10 @@ func TestClientCallNonObjectArguments(t *testing.T) {
 			t.Errorf("close client: %v", err)
 		}
 	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	for _, args := range []string{"null", "[1,2]", "5", `"x"`} {
-		_, err := c.Call(context.Background(), "get_weather", args)
+		_, err := c.Call(ctx, "get_weather", args)
 		if err == nil {
 			t.Errorf("arguments %s accepted", args)
 			continue

@@ -177,7 +177,7 @@ func TestConcurrentPublishersDeliverEveryEvent(t *testing.T) {
 	ch := topic.Subscribe(t.Context())
 	const workers = 4
 	const each = 250
-	if err := publishConcurrently(topic, workers, each); err != nil {
+	if err := publishConcurrently(t.Context(), topic, workers, each); err != nil {
 		t.Fatalf("publish group: %v", err)
 	}
 	got := drain(ch, workers*each, 5*time.Second)
@@ -190,8 +190,8 @@ func TestConcurrentPublishersDeliverEveryEvent(t *testing.T) {
 	}
 }
 
-func publishConcurrently(topic *bus.Topic[int], workers int, each int) error {
-	go group (context.Background()) {
+func publishConcurrently(ctx context.Context, topic *bus.Topic[int], workers int, each int) error {
+	go group (ctx) {
 		for w := range workers {
 			go {
 				for i := range each {

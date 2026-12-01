@@ -58,7 +58,7 @@ func pollAdminUp(t *testing.T, publicURL string, token string) string {
 	client := &http.Client{Timeout: 2 * time.Second}
 	var last string
 	for time.Now().Before(give) {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, publicURL+"/admin", nil)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, publicURL+"/admin", nil)
 		if err != nil {
 			t.Fatalf("new admin request: %v", err)
 			return ""

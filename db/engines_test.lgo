@@ -163,7 +163,9 @@ func runEngineSuite(t *testing.T, c engineCase) {
 		return
 	}
 	t.Cleanup(func() {
-		if err := pool.Stop(context.Background()); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := pool.Stop(stopCtx); err != nil {
 			t.Errorf("pool.Stop: %v", err)
 		}
 	})
@@ -220,7 +222,9 @@ func checkEngineConstraint(t *testing.T, c engineCase, inner string, prefix bool
 	pool, ctx, cancel := engineOpenPool(t, c)
 	defer cancel()
 	t.Cleanup(func() {
-		if serr := pool.Stop(context.Background()); serr != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if serr := pool.Stop(stopCtx); serr != nil {
 			t.Errorf("pool.Stop: %v", serr)
 		}
 	})

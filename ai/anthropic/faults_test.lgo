@@ -1,7 +1,6 @@
 package anthropic_test
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -45,12 +44,12 @@ func TestAdversarialSecretsStayOutOfPublicView(t *testing.T) {
 	prompt := hostile + " " + injection + " " + secretPath + " " + key
 	req := ai.Request{Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []ai.Message{userTurn(prompt)}}
 	secrets := []string{key, hostile, injection, secretPath}
-	_, chatErr := c.Chat(context.Background(), req)
+	_, chatErr := c.Chat(t.Context(), req)
 	if !errors.Is(chatErr, anthropic.ErrProviderRejected) {
 		t.Fatalf("chat err = %v, want the provider rejection", chatErr)
 	}
 	assertHidesSecrets(t, chatErr, secrets)
-	_, streamErr := gather(c.Stream(context.Background(), req))
+	_, streamErr := gather(c.Stream(t.Context(), req))
 	assertHidesSecrets(t, streamErr, secrets)
 	if !errors.Is(streamErr, anthropic.ErrProviderRejected) {
 		t.Fatalf("stream err = %v, want the provider rejection", streamErr)
@@ -61,7 +60,7 @@ func TestBadToolSchemaIsAnInvalidRequest(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", fixture(t, "message-response.json"))
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},
@@ -83,7 +82,7 @@ func TestTooManyRedirectsEndAsUnavailable(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
 		Messages:  []ai.Message{userTurn("hi")},

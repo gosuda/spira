@@ -760,7 +760,8 @@ func TestFrontendCancelDuringStartupReturnsNil(t *testing.T) {
 }
 
 func TestFrontendLaunchFailureWithLiveContextReturnsError(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
 	cfg := spira.Loop{FrontendCmd: []string{"spira-frontend-missing-binary-xyz"}}
 	err := spira.Frontend(ctx, cfg)
 	if err == nil {

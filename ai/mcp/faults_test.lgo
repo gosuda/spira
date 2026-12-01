@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/spira/ai"
 	"github.com/gosuda/spira/ai/mcp"
@@ -191,7 +192,9 @@ func TestMCPFaultProtocolError(t *testing.T) {
 			t.Errorf("close client: %v", err)
 		}
 	}()
-	_, err := c.Call(context.Background(), "x", "{}")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := c.Call(ctx, "x", "{}")
 	if !errors.Is(err, mcp.ErrProtocolError) {
 		t.Fatalf("error = %v, want the mcp.protocol_error fault", err)
 		return
@@ -214,7 +217,9 @@ func TestMCPFaultUpstreamFailed(t *testing.T) {
 			t.Errorf("close client: %v", err)
 		}
 	}()
-	_, err := c.Call(context.Background(), "get_weather", "{}")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := c.Call(ctx, "get_weather", "{}")
 	if !errors.Is(err, mcp.ErrUpstreamFailed) {
 		t.Fatalf("error = %v, want the mcp.upstream_failed fault", err)
 		return
