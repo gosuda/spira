@@ -116,7 +116,7 @@ func stopDrainAfterEntered(ctx context.Context, p *drainProbe) error {
 		p.stopErr.WithLock(func(e *error) { *e = err })
 		return nil
 	}
-	p.stopErr.WithLock(func(e *error) { *e = p.srv.Stop(context.Background()) })
+	p.stopErr.WithLock(func(e *error) { *e = p.srv.Stop(ctx) })
 	return nil
 }
 

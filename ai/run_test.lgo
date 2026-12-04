@@ -9,14 +9,21 @@ package ai_test
 import (
 	"context"
 	"errors"
+	"io"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"logos/sync"
+
 	"github.com/gosuda/spira/ai"
+	"github.com/gosuda/spira/ai/openai"
 	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/resilience"
 )
 
 type scripted struct {
@@ -626,4 +633,52 @@ func TestRunChargesNoLimitForACallThatDidNotRun(t *testing.T) {
 		t.Fatalf("the first run of ticket in the turn: %v", err)
 	}
 	requireStrings(t, "tools that ran in the turn", log.ran, "weather", "ticket")
+}
+
+const blankFirstReply = `{"id":"chatcmpl-blank","object":"chat.completion","created":1694268190,"model":"gpt-6-astra",` +
+	`"choices":[{"index":0,"message":{"role":"assistant","content":null,` +
+	`"tool_calls":[{"id":"c1","type":"function","function":{"name":"lookup","arguments":" "}}]},` +
+	`"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":9,"completion_tokens":12,"total_tokens":21}}`
+
+const blankFinalReply = `{"id":"chatcmpl-blank-done","object":"chat.completion","created":1694268190,"model":"gpt-6-astra",` +
+	`"choices":[{"index":0,"message":{"role":"assistant","content":"Rain likely."},"finish_reason":"stop"}],` +
+	`"usage":{"prompt_tokens":9,"completion_tokens":12,"total_tokens":21}}`
+
+func TestRunPassesBlankArgumentsToTypedToolsUnchanged(t *testing.T) {
+	var seen lookupArgs
+	var ran bool
+	tool := ai.ToolOf[lookupArgs]("lookup", "Look up the forecast.", func(ctx context.Context, in lookupArgs) (string, error) {
+		seen = in
+		ran = true
+		return "found ", nil
+	})
+	var calls sync.Locked[int]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := 0
+		calls.WithLock(func(count *int) {
+			*count++
+			n = *count
+		})
+		next := blankFirstReply
+		if n > 1 {
+			next = blankFinalReply
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := io.WriteString(w, next); err != nil {
+			t.Errorf("server write: %v", err)
+		}
+	}))
+	defer srv.Close()
+	model := &openai.Client{BaseURL: srv.URL, Model: "gpt-6-astra", HTTP: srv.Client(), Policy: resilience.Policy{Timeout: 2 * time.Second}}
+	if _, err := ai.Run(t.Context(), model, ai.Request{Messages: question(), Tools: []ai.Tool{tool}}, ai.Limits{}); err != nil {
+		t.Fatalf("Run: %v", err)
+		return
+	}
+	if !ran {
+		t.Fatal("Run: the typed function did not run for blank arguments")
+		return
+	}
+	if seen.Query != "" || seen.Limit != nil {
+		t.Fatalf("Run: typed blank arguments = %+v, want the zero value", seen)
+	}
 }

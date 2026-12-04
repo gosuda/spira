@@ -253,7 +253,7 @@ func TestChatReplies(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", completionBody)
 	c := testClient(srv)
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Say hello"}}}},
 	})
@@ -293,7 +293,7 @@ func TestChatRequestWithToolIsTheReferenceOracle(t *testing.T) {
 		Description: "Get the weather of a city",
 		Schema:      `{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`,
 	}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "What is the weather in Seoul?"}}}},
 		Tools:    []ai.Tool{tool},
@@ -316,7 +316,7 @@ func TestStreamCollectsTheReferenceReply(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", ssePlain)
 	c := testClient(srv)
-	reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{
+	reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Say hello"}}}},
 	}))
 	if err != nil {
@@ -350,7 +350,7 @@ func TestStreamToolCallAssemblesFragments(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", sseToolFragments)
 	c := testClient(srv)
-	reply, err := ai.Collect(c.Stream(context.Background(), ai.Request{
+	reply, err := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Weather in Seoul?"}}}},
 	}))
 	if err != nil {
@@ -416,7 +416,7 @@ func TestCutStreamYieldsErrorChunkAndNoReply(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", sseCut)
 	c := testClient(srv)
-	_, err := gather(c.Stream(context.Background(), ai.Request{
+	_, err := gather(c.Stream(t.Context(), ai.Request{
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Say hello"}}}},
 	}))
 	if err == nil {
@@ -428,7 +428,7 @@ func TestCutStreamYieldsErrorChunkAndNoReply(t *testing.T) {
 	if got := fault.Public(err).Code; got != openai.ErrProviderStreamCut.Code {
 		t.Fatalf("public code = %s, want the stream cut fault, not a provider error wrap", got)
 	}
-	if _, cerr := ai.Collect(c.Stream(context.Background(), ai.Request{
+	if _, cerr := ai.Collect(c.Stream(t.Context(), ai.Request{
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Say hello"}}}},
 	})); cerr == nil {
 		t.Fatal("collect over a cut stream returned no error")
@@ -447,14 +447,14 @@ func TestStreamErrorEventYieldsStreamCut(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", sseErrorEvent)
 	c := testClient(srv)
-	_, err := gather(c.Stream(context.Background(), askHello()))
+	_, err := gather(c.Stream(t.Context(), askHello()))
 	if err == nil || !errors.Is(err, openai.ErrProviderStreamCut) {
 		t.Fatalf("error = %v, want the stream cut fault for the error event", err)
 	}
 	if status, errType, length, ok := openai.FaultDetail(err); !ok || status != 200 || errType != "server_error" || length != len("The server is overloaded") {
 		t.Fatalf("detail = %d %q %d, want the parsed error type and the message length", status, errType, length)
 	}
-	if _, cerr := ai.Collect(c.Stream(context.Background(), askHello())); cerr == nil {
+	if _, cerr := ai.Collect(c.Stream(t.Context(), askHello())); cerr == nil {
 		t.Fatal("collect over an error event returned no error and no reply")
 	}
 }
@@ -464,7 +464,7 @@ func TestEmbeddingsReturnVectorsInInputOrder(t *testing.T) {
 	srv := rec.serve(t, http.StatusOK, "application/json", embeddingBody)
 	c := testClient(srv)
 	c.Model = "text-embedding-3-small"
-	vectors, err := c.Embed(context.Background(), []string{"first", "second"})
+	vectors, err := c.Embed(t.Context(), []string{"first", "second"})
 	if err != nil {
 		t.Fatalf("embed: %v", err)
 		return
@@ -490,7 +490,7 @@ func TestEmbeddingsReturnVectorsInInputOrder(t *testing.T) {
 func TestEmbeddingIndexOutsideTheAnswerIsAnError(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusOK, "application/json", `{"object":"list","data":[{"object":"embedding","index":2,"embedding":[1,2,3]},{"object":"embedding","index":0,"embedding":[4,5,6]}]}`)
-	_, err := testClient(srv).Embed(context.Background(), []string{"first", "second"})
+	_, err := testClient(srv).Embed(t.Context(), []string{"first", "second"})
 	if err == nil || !errors.Is(err, openai.ErrProviderError) {
 		t.Fatalf("err = %v, want the provider error for an index outside the answer", err)
 	}
@@ -521,7 +521,7 @@ func TestEmbedBodyOverItsLimitIsFinal(t *testing.T) {
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Model = "text-embedding-3-small"
-	_, err := c.Embed(context.Background(), []string{"one"})
+	_, err := c.Embed(t.Context(), []string{"one"})
 	if err == nil {
 		t.Fatal("expected the size limit error")
 	}
@@ -538,7 +538,7 @@ func TestDeepSeekReasoningPart(t *testing.T) {
 	srv := rec.serve(t, http.StatusOK, "application/json", deepseekBody)
 	c := testClient(srv)
 	c.Model = "deepseek-chat"
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:    "deepseek-chat",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Capital of France?"}}}},
 	})
@@ -566,7 +566,7 @@ func TestMistralChunkArrayContentAndOptions(t *testing.T) {
 	c.Model = "mistral-large-latest"
 	c.SafePrompt = true
 	c.RandomSeed = 42
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:       "mistral-large-latest",
 		Temperature: ptr(0.5),
 		Messages:    []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "Hello"}}}},
@@ -597,7 +597,7 @@ func TestFormatGoesOutAsJSONObjectOrSchema(t *testing.T) {
 	c := testClient(srv)
 	chat := func(format string) {
 		t.Helper()
-		if _, err := c.Chat(context.Background(), ai.Request{
+	if _, err := c.Chat(t.Context(), ai.Request{
 			Model:    "gpt-6-astra",
 			Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 			Format:   format,
@@ -627,7 +627,7 @@ func TestFormatGoesOutAsJSONObjectOrSchema(t *testing.T) {
 	}
 	sent := rec.count()
 	for _, bad := range []string{`"type"`, `{"type":`, `[1]`, `null`} {
-		if _, err := c.Chat(context.Background(), ai.Request{
+	if _, err := c.Chat(t.Context(), ai.Request{
 			Model:    "gpt-6-astra",
 			Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 			Format:   bad,
@@ -657,7 +657,7 @@ func TestUnauthorizedIsFinal(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusUnauthorized, "application/json", `{"error":{"message":"Incorrect API key provided","type":"invalid_request_error"}}`)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 	})
@@ -698,7 +698,7 @@ func TestRateLimitedIsRetried(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	reply, err := c.Chat(context.Background(), ai.Request{
+	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 	})
@@ -737,7 +737,7 @@ func TestServerErrorIsRetried(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 	})
@@ -775,11 +775,11 @@ func TestClientErrorAddsNoResultToTheBreaker(t *testing.T) {
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 2 * time.Second, Breaker: &resilience.Breaker{Window: 3, FailureRate: 0.5, OpenFor: time.Hour}}
 	for range statuses {
-		if _, err := c.Chat(context.Background(), ai.Request{Model: "gpt-6-astra"}); err == nil {
+		if _, err := c.Chat(t.Context(), ai.Request{Model: "gpt-6-astra"}); err == nil {
 			t.Fatal("err=nil, want the failing answer")
 		}
 	}
-	reply, err := c.Chat(context.Background(), ai.Request{Model: "gpt-6-astra"})
+	reply, err := c.Chat(t.Context(), ai.Request{Model: "gpt-6-astra"})
 	if err != nil {
 		t.Fatalf("err = %v, want a reply: two 500 answers and a 400 must not fill a window of three", err)
 		return
@@ -823,7 +823,7 @@ func TestFailingStatusBodyIsCutAtOneMiB(t *testing.T) {
 	}
 	c.HTTP.Transport = &countingTransport{calls: &calls, next: transport}
 	c.Policy = resilience.Policy{Timeout: 30 * time.Second, Retry: resilience.Retry{Attempts: 2}}
-	_, err := c.Embed(context.Background(), make([]string, 8))
+	_, err := c.Embed(t.Context(), make([]string, 8))
 	if err == nil {
 		t.Fatal("err=nil, want a failing status")
 	}
@@ -842,7 +842,7 @@ func TestBadRequestIsFinal(t *testing.T) {
 	rec := &recorder{}
 	srv := rec.serve(t, http.StatusBadRequest, "application/json", `{"error":{"message":"'model' is a required property"}}`)
 	c := testClient(srv)
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 	})
 	if err == nil {
@@ -862,7 +862,7 @@ func TestKeyNeverAppearsInError(t *testing.T) {
 	c := testClient(srv)
 	c.Key = "sk-super-secret-value"
 	c.Policy = resilience.Policy{Timeout: 2 * time.Second}
-	_, err := c.Chat(context.Background(), ai.Request{
+	_, err := c.Chat(t.Context(), ai.Request{
 		Model:    "gpt-6-astra",
 		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
 	})
@@ -936,7 +936,7 @@ func TestStreamKeepsAProviderWhoseEventsStayInsideTheTimeout(t *testing.T) {
 	probe, restore := openai.ArmIdleProbe(c)
 	t.Cleanup(restore)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -979,7 +979,7 @@ func TestStreamClosesTheBodyOfAFailingAnswer(t *testing.T) {
 	t.Cleanup(srv.CloseClientConnections)
 	c := testClient(srv)
 
-	_, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	_, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err == nil || !errors.Is(err, openai.ErrProviderError) {
 		t.Fatalf("collect error = %v, want the 502 answer as a provider error", err)
@@ -1006,7 +1006,7 @@ func TestStreamReadsMistralChunkArrayContent(t *testing.T) {
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", sseMistralChunks)
 	c := testClient(srv)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -1033,7 +1033,7 @@ func TestTopKGoesOutWhenTheCallerSetsIt(t *testing.T) {
 	req := askHello()
 	req.TopK = 40
 
-	if _, err := c.Chat(context.Background(), req); err != nil {
+	if _, err := c.Chat(t.Context(), req); err != nil {
 		t.Fatalf("chat: %v", err)
 	}
 
@@ -1042,7 +1042,7 @@ func TestTopKGoesOutWhenTheCallerSetsIt(t *testing.T) {
 	}
 	plain := &recorder{}
 	c = testClient(plain.serve(t, http.StatusOK, "application/json", completionBody))
-	if _, err := c.Chat(context.Background(), askHello()); err != nil {
+	if _, err := c.Chat(t.Context(), askHello()); err != nil {
 		t.Fatalf("chat: %v", err)
 	}
 	if strings.Contains(plain.body(0), "top_k") {
@@ -1075,7 +1075,7 @@ func TestStreamKeepsReceivingToolFragments(t *testing.T) {
 	probe, restore := openai.ArmIdleProbe(c)
 	t.Cleanup(restore)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -1111,7 +1111,7 @@ func TestStreamResetsBeforeTheFirstChunk(t *testing.T) {
 	t.Cleanup(restore)
 
 	resetsAtFirst := -1
-	for chunk, err := range c.Stream(context.Background(), askHello()) {
+	for chunk, err := range c.Stream(t.Context(), askHello()) {
 		if err != nil {
 			t.Fatalf("stream: %v", err)
 			return
@@ -1162,7 +1162,7 @@ func TestStreamKeepAliveCommentsHoldTheIdleBoundPastTheTimeout(t *testing.T) {
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 500 * time.Millisecond}
 
-	chunks, errs := streamOutcome(c.Stream(context.Background(), askHello()))
+	chunks, errs := streamOutcome(c.Stream(t.Context(), askHello()))
 
 	if len(errs) != 0 {
 		t.Fatalf("errors = %v, want keep-alive comments to hold the stream past the timeout", errs)
@@ -1185,7 +1185,7 @@ func TestStreamToolFragmentsSpanningBeyondTheTimeoutAssemble(t *testing.T) {
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 500 * time.Millisecond}
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -1226,7 +1226,7 @@ func TestStreamIdleBoundRefreshesOnLinesThatYieldNothing(t *testing.T) {
 	probe, restore := openai.ArmIdleProbe(c)
 	t.Cleanup(restore)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -1524,7 +1524,7 @@ func TestZeroTimeoutStreamsWithoutAnIdleBound(t *testing.T) {
 	probe, restore := openai.ArmIdleProbe(c)
 	t.Cleanup(restore)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("a stream with a zero timeout failed: %v", err)
@@ -1546,7 +1546,7 @@ func TestStreamEndsWhenDoneHasNoTrailingNewline(t *testing.T) {
 	srv := rec.serve(t, http.StatusOK, "text/event-stream", strings.TrimSuffix(ssePlain, "\n\n"))
 	c := testClient(srv)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("a stream whose last line has no newline failed: %v", err)
@@ -1606,7 +1606,7 @@ func TestStreamTouchesTheTimerOnPartialReads(t *testing.T) {
 	probe, restore := openai.ArmIdleProbe(c)
 	t.Cleanup(restore)
 
-	reply, err := ai.Collect(c.Stream(context.Background(), askHello()))
+	reply, err := ai.Collect(c.Stream(t.Context(), askHello()))
 
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -1630,14 +1630,14 @@ func TestIdleProbeAffectsOnlyItsOwnClient(t *testing.T) {
 	probe, restore := openai.ArmIdleProbe(first)
 	t.Cleanup(restore)
 
-	if _, err := ai.Collect(first.Stream(context.Background(), askHello())); err != nil {
+	if _, err := ai.Collect(first.Stream(t.Context(), askHello())); err != nil {
 		t.Fatalf("collect on the probed client: %v", err)
 		return
 	}
 	resets := probe.Resets
 	second := testClient(srv)
 
-	if _, err := ai.Collect(second.Stream(context.Background(), askHello())); err != nil {
+	if _, err := ai.Collect(second.Stream(t.Context(), askHello())); err != nil {
 		t.Fatalf("collect on the unprobed client: %v", err)
 		return
 	}
@@ -1685,7 +1685,7 @@ func TestEmbedBodyOverLimitWithCutConnectionIsFinal(t *testing.T) {
 	var calls atomic.Int64
 	transport := &cutTransport{calls: &calls, total: (1 << 20) + (128 << 10) + 1, cut: io.ErrUnexpectedEOF}
 	c := &openai.Client{BaseURL: "http://openai.invalid", Model: "text-embedding-3-small", HTTP: &http.Client{Transport: transport}, Policy: resilience.Policy{Timeout: 2 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}}}
-	_, err := c.Embed(context.Background(), []string{"one"})
+	_, err := c.Embed(t.Context(), []string{"one"})
 	if err == nil || !errors.Is(err, openai.ErrProviderTooLarge) {
 		t.Fatalf("err = %v, want the size limit of 1179648 bytes", err)
 	}
@@ -1807,7 +1807,7 @@ func TestStreamStopsAtTheLineBound(t *testing.T) {
 	srv, httpClient := pipeServer(t, endlessHandler(&written, strings.Repeat("x", 512)))
 	c := &openai.Client{BaseURL: srv.URL, Model: "gpt-6-astra", HTTP: httpClient, Policy: resilience.Policy{Timeout: 2 * time.Second}, MaxLine: lineBound}
 
-	_, errs := streamOutcome(c.Stream(context.Background(), askHello()))
+	_, errs := streamOutcome(c.Stream(t.Context(), askHello()))
 	srv.Close()
 
 	if len(errs) != 1 || !errors.Is(errs[0], openai.ErrProviderTooLarge) {
@@ -1827,7 +1827,7 @@ func TestStreamStopsAtTheStreamBound(t *testing.T) {
 	srv, httpClient := pipeServer(t, endlessHandler(&written, sseHelloEvent))
 	c := &openai.Client{BaseURL: srv.URL, Model: "gpt-6-astra", HTTP: httpClient, Policy: resilience.Policy{Timeout: 2 * time.Second}, MaxStream: streamBound}
 
-	chunks, errs := streamOutcome(c.Stream(context.Background(), askHello()))
+	chunks, errs := streamOutcome(c.Stream(t.Context(), askHello()))
 	srv.Close()
 
 	if len(errs) != 1 || !errors.Is(errs[0], openai.ErrProviderTooLarge) {

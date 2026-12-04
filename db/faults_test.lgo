@@ -165,7 +165,9 @@ func TestEngineMySQLRefusedPort(t *testing.T) {
 		return
 	}
 	t.Cleanup(func() {
-		if serr := pool.Stop(context.Background()); serr != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if serr := pool.Stop(stopCtx); serr != nil {
 			t.Errorf("Stop: %v", serr)
 		}
 	})

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"encoding/json/jsontext"
 
@@ -129,11 +130,13 @@ func replaySteps() []step {
 
 func TestFixtureReplay(t *testing.T) {
 	runBoth(t, replaySteps, nil, func(t *testing.T, c *mcp.Client) {
-		if err := c.Initialize(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := c.Initialize(ctx); err != nil {
 			t.Fatalf("initialize: %v", err)
 			return
 		}
-		tools, err := c.Tools(context.Background())
+		tools, err := c.Tools(ctx)
 		if err != nil {
 			t.Fatalf("tools: %v", err)
 			return
@@ -150,7 +153,7 @@ func TestFixtureReplay(t *testing.T) {
 			t.Errorf("description %q", tools[0].Description)
 		}
 		assertWeatherSchema(t, tools[0].Schema)
-		text, err := tools[0].Call(context.Background(), `{"location":"New York"}`)
+		text, err := tools[0].Call(ctx, `{"location":"New York"}`)
 		if err != nil {
 			t.Fatalf("call: %v", err)
 			return
@@ -191,11 +194,13 @@ func TestExecutionError(t *testing.T) {
 		}
 	}
 	runBoth(t, steps, nil, func(t *testing.T, c *mcp.Client) {
-		if err := c.Initialize(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := c.Initialize(ctx); err != nil {
 			t.Fatalf("initialize: %v", err)
 			return
 		}
-		text, err := c.Call(context.Background(), "book_flight", "{}")
+		text, err := c.Call(ctx, "book_flight", "{}")
 		if err != nil {
 			t.Fatalf("execution error must reach the model as text: %v", err)
 			return
@@ -215,11 +220,13 @@ func TestProtocolError(t *testing.T) {
 		}
 	}
 	runBoth(t, steps, nil, func(t *testing.T, c *mcp.Client) {
-		if err := c.Initialize(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := c.Initialize(ctx); err != nil {
 			t.Fatalf("initialize: %v", err)
 			return
 		}
-		text, err := c.Call(context.Background(), "invalid_tool_name", "{}")
+		text, err := c.Call(ctx, "invalid_tool_name", "{}")
 		if err == nil {
 			t.Fatalf("call returned %q for a protocol error", text)
 			return
@@ -237,7 +244,9 @@ func TestInitializeError(t *testing.T) {
 		return []step{{method: "initialize", reply: "lifecycle/initialize-error.json"}}
 	}
 	runBoth(t, steps, nil, func(t *testing.T, c *mcp.Client) {
-		err := c.Initialize(context.Background())
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		err := c.Initialize(ctx)
 		if err == nil {
 			t.Fatal("initialize accepted an error reply")
 		}
@@ -256,7 +265,9 @@ func TestInitializeVersion(t *testing.T) {
 		}}}
 	}
 	runBoth(t, steps, nil, func(t *testing.T, c *mcp.Client) {
-		err := c.Initialize(context.Background())
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		err := c.Initialize(ctx)
 		if err == nil {
 			t.Fatal("initialize accepted an unsupported protocol version")
 		}
@@ -296,11 +307,13 @@ func TestContentJoin(t *testing.T) {
 		}
 	}
 	runBoth(t, steps, nil, func(t *testing.T, c *mcp.Client) {
-		if err := c.Initialize(context.Background()); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if err := c.Initialize(ctx); err != nil {
 			t.Fatalf("initialize: %v", err)
 			return
 		}
-		text, err := c.Call(context.Background(), "get_weather", "{}")
+		text, err := c.Call(ctx, "get_weather", "{}")
 		if err != nil {
 			t.Fatalf("call: %v", err)
 			return

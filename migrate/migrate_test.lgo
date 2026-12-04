@@ -37,7 +37,9 @@ func openPool(t *testing.T) *db.Pool {
 		panic(fmt.Sprintf("migrate_test: start %s: %v", t.Name(), serr))
 	}
 	t.Cleanup(func() {
-		if err := pool.Stop(context.Background()); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := pool.Stop(stopCtx); err != nil {
 			t.Errorf("Stop: %v", err)
 		}
 	})
@@ -438,12 +440,16 @@ func TestScratchStackRunsTeardownWhenRegisteredFirst(t *testing.T) {
 		return
 	}
 	t.Cleanup(func() {
-		if serr := observer.Stop(context.Background()); serr != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if serr := observer.Stop(stopCtx); serr != nil {
 			t.Errorf("stop observer: %v", serr)
 		}
 	})
 	t.Cleanup(func() {
-		if _, err := db.Exec(context.Background(), observer, "SELECT count(*) FROM scratch_sentinel"); err == nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if _, err := db.Exec(stopCtx, observer, "SELECT count(*) FROM scratch_sentinel"); err == nil {
 			t.Errorf("scratch stack teardown did not run; scratch_sentinel still exists")
 		}
 	})

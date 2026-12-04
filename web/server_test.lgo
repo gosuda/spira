@@ -106,13 +106,15 @@ func TestServerStopWaitsForInFlightRequest(t *testing.T) {
 	p := &slowProbe{entered: make(chan struct{}), release: make(chan struct{})}
 	r.Handle("GET", "/slow", slowHandler(p))
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 5 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 
-	if err := driveSlow(context.Background(), s, "http://"+addr+"/slow", p); err != nil {
+	if err := driveSlow(ctx, s, "http://"+addr+"/slow", p); err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	var ferr error
@@ -139,18 +141,20 @@ func TestServerStopWaitsForInFlightRequest(t *testing.T) {
 
 func TestSecondStartOnTakenPortFails(t *testing.T) {
 	s1 := &web.Server{Addr: "127.0.0.1:0", Router: web.NewRouter(), ShutdownGrace: 2 * time.Second}
-	if err := s1.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s1.Start(ctx); err != nil {
 		t.Fatalf("first start: %v", err)
 	}
 	stopServer(t, s1)
 	addr := s1.BoundAddrForTest()
 
 	s2 := &web.Server{Addr: addr, Router: web.NewRouter()}
-	err := s2.Start(context.Background())
+	err := s2.Start(ctx)
 	stopServer(t, s2)
 
 	if err == nil {
-		if serr := s1.Stop(context.Background()); serr != nil {
+		if serr := s1.Stop(ctx); serr != nil {
 			t.Fatalf("stop first server: %v", serr)
 		}
 		t.Fatal("second start on a taken port succeeded")
@@ -158,7 +162,7 @@ func TestSecondStartOnTakenPortFails(t *testing.T) {
 	if !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("start error %q does not name the listen failure", err.Error())
 	}
-	if serr := s1.Stop(context.Background()); serr != nil {
+	if serr := s1.Stop(ctx); serr != nil {
 		t.Fatalf("stop first server: %v", serr)
 	}
 }
@@ -179,7 +183,9 @@ func TestServeWithoutTLSCertificateFailsAndKeepsTheListener(t *testing.T) {
 		return web.Data{Value: "hi"}, nil
 	})
 	s := &web.Server{Router: r, ShutdownGrace: time.Second, TLS: &tls.Config{}}
-	serr := s.Serve(context.Background(), ln)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	serr := s.Serve(ctx, ln)
 	if serr == nil {
 		stopServer(t, s)
 		t.Fatal("Serve without a certificate reported success")
@@ -194,7 +200,7 @@ func TestServeWithoutTLSCertificateFailsAndKeepsTheListener(t *testing.T) {
 		return
 	}
 	good := &web.Server{Router: r, ShutdownGrace: time.Second}
-	if gerr := good.Serve(context.Background(), ln); gerr != nil {
+	if gerr := good.Serve(ctx, ln); gerr != nil {
 		t.Fatalf("Serve on the kept listener: %v", gerr)
 		return
 	}
@@ -226,7 +232,9 @@ func TestStartWithoutTLSCertificateFailsBeforeBinding(t *testing.T) {
 		return web.Data{Value: "hi"}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: time.Second, TLS: &tls.Config{}}
-	serr := s.Start(context.Background())
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	serr := s.Start(ctx)
 	if serr == nil {
 		stopServer(t, s)
 		t.Fatal("Start without a certificate reported success")
@@ -251,7 +259,9 @@ func TestStartWithDynamicCertificateConfigServes(t *testing.T) {
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second, TLS: &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return &cert, nil
 	}}}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start with a dynamic certificate: %v", err)
 		return
 	}
@@ -358,7 +368,9 @@ func TestServerServesAfterStartContextCancel(t *testing.T) {
 	addr := s.BoundAddrForTest()
 	p.url = "http://" + addr + "/slow"
 
-	if err := driveContextCancel(context.Background(), s, cancel, p); err != nil {
+	driveCtx, driveStop := context.WithTimeout(t.Context(), 30*time.Second)
+	defer driveStop()
+	if err := driveContextCancel(driveCtx, s, cancel, p); err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	var status int
@@ -472,13 +484,15 @@ func TestServerStopReturnsWithinGraceWhenHandlerNeverReturns(t *testing.T) {
 	p := &stuckProbe{entered: make(chan struct{}), release: make(chan struct{})}
 	r.Handle("GET", "/stuck", stuckHandler(p))
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 500 * time.Millisecond}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 
-	if err := driveStuck(context.Background(), s, "http://"+addr+"/stuck", p); err != nil {
+	if err := driveStuck(ctx, s, "http://"+addr+"/stuck", p); err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	var err error
@@ -504,13 +518,15 @@ func TestServerStopReturnsByTheCallerDeadline(t *testing.T) {
 	p := &stuckProbe{entered: make(chan struct{}), release: make(chan struct{}), stopWithin: 300 * time.Millisecond}
 	r.Handle("GET", "/stuck", stuckHandler(p))
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 5 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 
-	if err := driveStuck(context.Background(), s, "http://"+addr+"/stuck", p); err != nil {
+	if err := driveStuck(ctx, s, "http://"+addr+"/stuck", p); err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	var err error
@@ -575,13 +591,15 @@ func TestServerStopClosesOpenConnectionsWhenShutdownTimesOut(t *testing.T) {
 	p := &closeProbe{entered: make(chan struct{}), ended: make(chan struct{})}
 	r.Handle("GET", "/stream", closeWatchingHandler(p))
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 200 * time.Millisecond}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 
-	if err := driveClose(context.Background(), s, "http://"+addr+"/stream", p); err != nil {
+	if err := driveClose(ctx, s, "http://"+addr+"/stream", p); err != nil {
 		t.Fatalf("drive: %v", err)
 	}
 	var err error
@@ -673,14 +691,16 @@ func TestServerStopClosesAnUpgradedConnection(t *testing.T) {
 		return web.Delegate{To: holdUpgraded(t)}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 
 	conn, reader := dialUpgraded(t, addr)
-	if err := s.Stop(context.Background()); err != nil {
+	if err := s.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 	wantClosedByServer(t, conn, reader)
@@ -706,7 +726,9 @@ func TestServerStopClosesAnUpgradedConnectionAfterTheGrace(t *testing.T) {
 		return web.Delegate{To: lateUpgrade}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 200 * time.Millisecond}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
@@ -725,18 +747,16 @@ func TestServerStopClosesAnUpgradedConnectionAfterTheGrace(t *testing.T) {
 	if _, err := fmt.Fprintf(stuck, "GET /stuck HTTP/1.1\r\nHost: %s\r\n\r\n", addr); err != nil {
 		t.Fatalf("write stuck request: %v", err)
 	}
-	wctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := waitEntered(wctx, entered); err != nil {
+	if err := waitEntered(ctx, entered); err != nil {
 		t.Fatalf("the stuck handler did not start: %v", err)
 	}
-	stopErr := s.Stop(context.Background())
+	stopErr := s.Stop(ctx)
 	close(release)
 	if stopErr == nil || !strings.Contains(stopErr.Error(), "web: shutdown: ") {
 		t.Fatalf("Stop error = %v, want the shutdown timeout", stopErr)
 	}
 	wantClosedByServer(t, conn, reader)
-	if err := waitEntered(wctx, hijacked); err != nil {
+	if err := waitEntered(ctx, hijacked); err != nil {
 		t.Fatalf("the late Hijack did not return: %v", err)
 	}
 	var lerr error
@@ -753,7 +773,9 @@ func TestServerForgetsAnUpgradedConnectionThatItsHandlerCloses(t *testing.T) {
 		return web.Delegate{To: holdUpgraded(t)}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	stopServer(t, s)
@@ -773,7 +795,7 @@ func TestServerForgetsAnUpgradedConnectionThatItsHandlerCloses(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	if err := s.Stop(context.Background()); err != nil {
+	if err := s.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 }
@@ -784,7 +806,9 @@ func TestServerAnswersOptionsAsteriskWith400(t *testing.T) {
 		return web.Empty{}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -885,7 +909,9 @@ func TestUpgradedConnectionKeepsTCPHalfClose(t *testing.T) {
 		return web.Delegate{To: halfCloseTunnel(t, p)}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -930,7 +956,7 @@ func TestUpgradedConnectionKeepsTCPHalfClose(t *testing.T) {
 		t.Fatalf("client close: %v", err)
 		return
 	}
-	if err := s.Stop(context.Background()); err != nil {
+	if err := s.Stop(ctx); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
 }
@@ -1078,7 +1104,9 @@ func TestTLSServesHTTP2(t *testing.T) {
 		return
 	}
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second, TLS: &tls.Config{Certificates: []tls.Certificate{cert}}}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -1107,7 +1135,9 @@ func TestH2CPriorKnowledgeServesHTTP2(t *testing.T) {
 		return web.Data{Value: "hi"}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second, H2C: true}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -1136,7 +1166,9 @@ func TestH2CRefusedWithoutField(t *testing.T) {
 		return web.Data{Value: "hi"}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 2 * time.Second}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -1158,14 +1190,16 @@ func TestServerStopReturnsWithinGraceForH2WhenHandlerNeverReturns(t *testing.T) 
 	p := &stuckProbe{entered: make(chan struct{}), release: make(chan struct{})}
 	r.Handle("GET", "/stuck", stuckHandler(p))
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 500 * time.Millisecond, H2C: true}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 	target := h2Target{client: h2cClient(), url: "http://" + addr + "/stuck"}
-	if err := driveStuckH2(context.Background(), s, target, p); err != nil {
+	if err := driveStuckH2(ctx, s, target, p); err != nil {
 		t.Fatalf("drive: %v", err)
 		return
 	}
@@ -1202,14 +1236,16 @@ func TestServerStopClosesH2StreamWhenShutdownTimesOut(t *testing.T) {
 	p := &closeProbe{entered: make(chan struct{}), ended: make(chan struct{})}
 	r.Handle("GET", "/stream", closeWatchingHandler(p))
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ShutdownGrace: 200 * time.Millisecond, H2C: true}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
 	stopServer(t, s)
 	addr := s.BoundAddrForTest()
 	target := h2Target{client: h2cClient(), url: "http://" + addr + "/stream"}
-	if err := driveCloseH2(context.Background(), s, target, p); err != nil {
+	if err := driveCloseH2(ctx, s, target, p); err != nil {
 		t.Fatalf("drive: %v", err)
 		return
 	}
@@ -1235,7 +1271,7 @@ func TestServerStopClosesH2StreamWhenShutdownTimesOut(t *testing.T) {
 
 func TestTrackConnWithoutServerReturnsUntracked(t *testing.T) {
 	a, b := net.Pipe()
-	tracked, err := web.TrackConn(context.Background(), a)
+	tracked, err := web.TrackConn(t.Context(), a)
 	if err != nil {
 		if cerr := a.Close(); cerr != nil {
 			t.Errorf("pipe close: %v", cerr)
@@ -1271,7 +1307,9 @@ func TestServerClosesSlowHeadersWithinReadHeaderTimeout(t *testing.T) {
 		return web.Data{Value: "hi"}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ReadHeaderTimeout: 300 * time.Millisecond}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -1320,7 +1358,9 @@ func TestServerClosesSlowBodyWithinReadTimeout(t *testing.T) {
 		return web.Data{Value: string(data)}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, ReadTimeout: 300 * time.Millisecond}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}
@@ -1368,7 +1408,9 @@ func TestServerClosesIdleConnectionAfterIdleTimeout(t *testing.T) {
 		return web.Data{Value: "hi"}, nil
 	})
 	s := &web.Server{Addr: "127.0.0.1:0", Router: r, IdleTimeout: 300 * time.Millisecond}
-	if err := s.Start(context.Background()); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 		return
 	}

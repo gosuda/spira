@@ -498,7 +498,9 @@ func TestSetAndGetIsolatedPerRequest(t *testing.T) {
 	t.Cleanup(srv.Close)
 	res := &markResult{}
 	res.bodies.WithLock(func(m *map[string]string) { *m = map[string]string{} })
-	if err := runMarkConcurrently(context.Background(), srv.URL, res); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := runMarkConcurrently(ctx, srv.URL, res); err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	var ferr error

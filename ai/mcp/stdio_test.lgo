@@ -194,7 +194,9 @@ func TestStdioDeadlineWithoutReply(t *testing.T) {
 		t.Fatalf("write reply: %v", err)
 		return
 	}
-	reply, err := transport.Request(context.Background(), mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("2"), Method: "tools/list"})
+	rctx, rcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer rcancel()
+	reply, err := transport.Request(rctx, mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("2"), Method: "tools/list"})
 	if err != nil {
 		t.Fatalf("request after an expired deadline, both ends open: %v", err)
 		return
@@ -346,7 +348,9 @@ func TestStdioSplitReplyAcrossDeadline(t *testing.T) {
 		t.Fatalf("write reply suffix: %v", err)
 		return
 	}
-	reply, err := transport.Request(context.Background(), mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("2"), Method: "tools/list"})
+	rctx, rcancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer rcancel()
+	reply, err := transport.Request(rctx, mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("2"), Method: "tools/list"})
 	if err != nil {
 		t.Fatalf("request after a split reply: %v", err)
 		return
@@ -395,14 +399,16 @@ func TestStdioWithoutDeadlineSupport(t *testing.T) {
 		}
 	}()
 	notice := mcp.Envelope{JSONRPC: "2.0", Method: "notifications/initialized"}
-	if err := transport.Notify(context.Background(), notice); err != nil {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := transport.Notify(ctx, notice); err != nil {
 		t.Fatalf("notify without deadline support: %v", err)
 		return
 	}
 	if !strings.Contains(sink.buf.String(), "notifications/initialized") {
 		t.Errorf("the notification never reached the sink")
 	}
-	answer, err := transport.Request(context.Background(), mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("9"), Method: "tools/list"})
+	answer, err := transport.Request(ctx, mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("9"), Method: "tools/list"})
 	if err != nil {
 		t.Fatalf("request without deadline support: %v", err)
 		return
@@ -440,7 +446,9 @@ func TestStdioPendingBound(t *testing.T) {
 		t.Fatalf("backstop: wrote %d bytes without a refusal, want the bound near %d", written, 4<<20)
 		return
 	}
-	if err := transport.Notify(context.Background(), mcp.Envelope{JSONRPC: "2.0", Method: "notifications/done"}); err == nil || !strings.Contains(err.Error(), "unusable") {
+	sendCtx, sendCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer sendCancel()
+	if err := transport.Notify(sendCtx, mcp.Envelope{JSONRPC: "2.0", Method: "notifications/done"}); err == nil || !strings.Contains(err.Error(), "unusable") {
 		t.Errorf("send after an overlong line: %v, want the unusable transport", err)
 	}
 }
@@ -530,12 +538,14 @@ func TestStdioOverlongLineWithReadErrorPoisonsTransport(t *testing.T) {
 			t.Errorf("close transport: %v", err)
 		}
 	}()
-	_, err := transport.Request(context.Background(), mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("1"), Method: "tools/list"})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := transport.Request(ctx, mcp.Envelope{JSONRPC: "2.0", ID: jsontext.Value("1"), Method: "tools/list"})
 	if err == nil || !strings.Contains(err.Error(), "size limit") {
 		t.Fatalf("err = %v, want the overlong line report", err)
 		return
 	}
-	if serr := transport.Notify(context.Background(), mcp.Envelope{JSONRPC: "2.0", Method: "notifications/done"}); serr == nil || !strings.Contains(serr.Error(), "unusable") {
+	if serr := transport.Notify(ctx, mcp.Envelope{JSONRPC: "2.0", Method: "notifications/done"}); serr == nil || !strings.Contains(serr.Error(), "unusable") {
 		t.Fatalf("send after an overlong line: %v, want the unusable transport", serr)
 		return
 	}

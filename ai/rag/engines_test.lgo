@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/spira/ai/rag"
 	"github.com/gosuda/spira/db"
@@ -29,7 +30,9 @@ func pgPool(t *testing.T, dsn string) *db.Pool {
 		panic(fmt.Sprintf("pg_test: pool.Start: %v", err))
 	}
 	t.Cleanup(func() {
-		if err := pool.Stop(context.Background()); err != nil {
+		stopCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if err := pool.Stop(stopCtx); err != nil {
 			t.Errorf("pool.Stop: %v", err)
 		}
 	})
