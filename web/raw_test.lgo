@@ -1,0 +1,105 @@
+package web_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/web"
+)
+
+type rawRecorder struct {
+	*httptest.ResponseRecorder
+	writes int
+	fail   error
+}
+
+func (w *rawRecorder) Write(p []byte) (int, error) {
+	w.writes++
+	if w.fail != nil {
+		return 0, w.fail
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestRawReplyWritesBytesOnce(t *testing.T) {
+	body := []byte{0, 0xff, '<', '\n'}
+	for _, tc := range []struct {
+		reply web.Raw
+		status int
+		cache string
+	}{
+		{web.Raw{ContentType: "application/octet-stream", Bytes: body}, 200, "private"},
+		{web.Raw{ContentType: "application/octet-stream", Status: 206, Bytes: body}, 206, "private"},
+		{web.Raw{ContentType: "application/octet-stream", Status: 404, Bytes: body}, 404, ""},
+	} {
+		r := web.NewRouter()
+		r.Use(web.CacheControl("private"), func(next web.Handler) web.Handler {
+			return func(ex *web.Context) (web.Reply, error) {
+				reply, err := next(ex)
+				if err != nil || reply != nil || !ex.Wrote() || ex.Status() != tc.status {
+					t.Fatalf("unsettled reply: err=%v status=%d", err, ex.Status())
+				}
+				return nil, nil
+			}
+		})
+		r.Handle("GET", "/", func(ex *web.Context) (web.Reply, error) { return tc.reply, nil })
+		w := &rawRecorder{ResponseRecorder: httptest.NewRecorder()}
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.writes != 1 || !bytes.Equal(w.Body.Bytes(), body) || w.Code != tc.status {
+			t.Fatalf("status %d, writes %d, body %x", w.Code, w.writes, w.Body.Bytes())
+		}
+		if w.Header().Get("Content-Type") != tc.reply.ContentType || w.Header().Get("Cache-Control") != tc.cache {
+			t.Fatalf("status %d: headers %v", w.Code, w.Header())
+		}
+	}
+}
+
+func TestRawFailureDoesNotWriteASecondBody(t *testing.T) {
+	var log bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{})))
+	defer slog.SetDefault(prev)
+	r := web.NewRouter()
+	r.Handle("GET", "/", func(ex *web.Context) (web.Reply, error) {
+		return web.Raw{ContentType: "text/plain", Status: 201, Bytes: []byte("ok")}, nil
+	})
+	w := &rawRecorder{ResponseRecorder: httptest.NewRecorder(), fail: io.ErrClosedPipe}
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if w.Code != 201 || w.writes != 1 || strings.Count(log.String(), "web: reply write failed") != 1 || !strings.Contains(log.String(), "web: write raw reply: "+io.ErrClosedPipe.Error()) {
+		t.Fatalf("status %d, writes %d, log %s", w.Code, w.writes, log.String())
+	}
+}
+
+func TestStatusOfMatchesAnswerError(t *testing.T) {
+	cases := map[fault.Kind]int{
+		fault.Invalid: 400, fault.Unprocessable: 422, fault.Unauthenticated: 401,
+		fault.Forbidden: 403, fault.NotFound: 404, fault.Conflict: 409,
+		fault.TooLarge: 413, fault.RateLimited: 429, fault.Canceled: 499,
+		fault.Timeout: 504, fault.Unavailable: 503, fault.Internal: 500,
+	}
+	for k, status := range cases {
+		outer := fault.New("test.outer", k, "outer")
+		err := fmt.Errorf("handler: %w", outer.Wrap(web.ErrBindInvalid.Err()))
+		checkErrorStatus(t, err, status)
+	}
+	checkErrorStatus(t, errors.New("plain"), 500)
+	checkErrorStatus(t, errors.Join(web.ErrBodyTooLarge.Err(), web.ErrBindInvalid.Err()), 413)
+}
+
+func checkErrorStatus(t *testing.T, err error, want int) {
+	t.Helper()
+	r := web.NewRouter()
+	r.Handle("GET", "/", func(ex *web.Context) (web.Reply, error) { return nil, err })
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	if got := web.StatusOf(err); got != want || w.Code != want {
+		t.Fatalf("%v: StatusOf=%d, router=%d, want %d", err, got, w.Code, want)
+	}
+}

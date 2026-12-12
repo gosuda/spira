@@ -1,0 +1,194 @@
+package start_test
+
+import (
+	"encoding/json/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+
+	"{{MODULE}}/features/start"
+)
+
+type startPage struct {
+	Component string            `json:"component"`
+	URL       string            `json:"url"`
+	Props     startPageProps    `json:"props"`
+	Flash     map[string]string `json:"flash"`
+}
+
+type startPageProps struct {
+	Greeting string            `json:"greeting"`
+	Errors   map[string]string `json:"errors"`
+}
+
+func TestStartPageGoesBackWithErrors(t *testing.T) {
+	r := newStartRouter()
+	checkFirstVisit(t, r)
+	checkInertiaVisit(t, r)
+	checkInvalidPostRedirectsWithErrors(t, r, "", "Enter a name.")
+	checkValidPostRedirectsWithFlash(t, r, "Ada")
+}
+
+func TestStartNameFitsFlashAfterEscaping(t *testing.T) {
+	r := newStartRouter()
+	checkValidPostRedirectsWithFlash(t, r, strings.Repeat("<", 256))
+	t.Run("escaped greeting exceeds carry", func(t *testing.T) {
+		checkInvalidPostRedirectsWithErrors(t, r, strings.Repeat("<", 500), "Enter a shorter name.")
+	})
+	t.Run("one byte over the limit", func(t *testing.T) {
+		checkInvalidPostRedirectsWithErrors(t, r, strings.Repeat("é", 128)+"a", "Enter a shorter name.")
+	})
+}
+
+func newStartRouter() *web.Router {
+	r := web.NewRouter()
+	pages := &inertia.App[start.Shared]{
+		Layout: func(_ *web.Context, component string, mount view.Node) view.Node {
+			return view.Html(
+				view.Head(view.Title(view.T(component))),
+				view.Body(mount),
+			)
+		},
+		ErrorPage: "Start/Error",
+	}
+	start.Mount(r, pages)
+	return r
+}
+
+func checkFirstVisit(t *testing.T, r *web.Router) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" || rec.Header().Get("X-Inertia") != "" {
+		t.Fatalf("first visit status %d, headers %v", rec.Code, rec.Header())
+		return
+	}
+	if !strings.Contains(strings.Join(rec.Header().Values("Vary"), ","), "X-Inertia") {
+		t.Fatalf("first visit Vary lacks X-Inertia: %v", rec.Header())
+		return
+	}
+	page := decodeStartPage(t, extractPageScript(t, rec.Body.String()))
+	if page.Component != "Start/Show" || page.URL != "/start" || page.Props.Greeting == "" || len(page.Props.Errors) != 0 {
+		t.Fatalf("first visit page = %+v", page)
+	}
+}
+
+func checkInertiaVisit(t *testing.T, r *web.Router) {
+	t.Helper()
+	rec := sendVisit(r, http.MethodGet, "", nil)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" || rec.Header().Get("X-Inertia") != "true" {
+		t.Fatalf("visit status %d, headers %v", rec.Code, rec.Header())
+		return
+	}
+	page := decodeStartPage(t, rec.Body.Bytes())
+	if page.Component != "Start/Show" || page.URL != "/start" || page.Props.Greeting == "" || len(page.Props.Errors) != 0 {
+		t.Fatalf("visit page = %+v", page)
+	}
+}
+
+func checkInvalidPostRedirectsWithErrors(t *testing.T, r *web.Router, name, want string) {
+	t.Helper()
+	post := postName(t, r, name)
+	if post.Code != http.StatusSeeOther || post.Header().Get("Location") != "/start" {
+		t.Fatalf("invalid POST status %d, Location %q", post.Code, post.Header().Get("Location"))
+		return
+	}
+	next := sendVisit(r, http.MethodGet, "", readCarryCookie(t, post))
+	if next.Code != http.StatusOK || next.Header().Get("X-Inertia") != "true" {
+		t.Fatalf("after invalid POST status %d, headers %v", next.Code, next.Header())
+		return
+	}
+	page := decodeStartPage(t, next.Body.Bytes())
+	if (page.Props.Errors["name"] ?? "") != want || len(page.Flash) != 0 {
+		t.Fatalf("after invalid POST page = %+v, want name error %q and no flash", page, want)
+	}
+}
+
+func checkValidPostRedirectsWithFlash(t *testing.T, r *web.Router, name string) {
+	t.Helper()
+	post := postName(t, r, name)
+	if post.Code != http.StatusSeeOther || post.Header().Get("Location") != "/start" {
+		t.Fatalf("valid POST status %d, Location %q", post.Code, post.Header().Get("Location"))
+		return
+	}
+	next := sendVisit(r, http.MethodGet, "", readCarryCookie(t, post))
+	if next.Code != http.StatusOK {
+		t.Fatalf("after valid POST status %d, body %s", next.Code, next.Body.String())
+		return
+	}
+	page := decodeStartPage(t, next.Body.Bytes())
+	if len(page.Props.Errors) != 0 || (page.Flash["notice"] ?? "") != "Hello, "+name+"." {
+		t.Fatalf("after valid POST page = %+v, want notice flash", page)
+	}
+}
+
+func postName(t *testing.T, r *web.Router, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(start.NoteBody{Name: name})
+	if err != nil {
+		t.Fatalf("encode name: %v", err)
+		panic("postName: unreachable")
+	}
+	return sendVisit(r, http.MethodPost, string(body), nil)
+}
+
+func sendVisit(r *web.Router, method string, body string, cookie *http.Cookie?) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "https://example.com/start", nil)
+	if body != "" {
+		req = httptest.NewRequest(method, "https://example.com/start", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("X-Inertia", "true")
+	req.Header.Set("Referer", "https://example.com/start")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func readCarryCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	cookie, err := http.ParseSetCookie(rec.Header().Get("Set-Cookie"))
+	if err != nil {
+		t.Fatalf("missing carry cookie: %v", err)
+		panic("readCarryCookie: unreachable")
+	}
+	if cookie.Name != "__Host-spira-inertia" {
+		t.Fatalf("cookie name = %q, want __Host-spira-inertia", cookie.Name)
+		panic("readCarryCookie: unreachable")
+	}
+	return cookie
+}
+
+func extractPageScript(t *testing.T, html string) []byte {
+	t.Helper()
+	_, rest, found := strings.Cut(html, `<script data-page="app" type="application/json">`)
+	if !found {
+		t.Fatalf("first visit missing page script: %s", html)
+		return nil
+	}
+	raw, after, found := strings.Cut(rest, "</script>")
+	if !found || !strings.HasPrefix(after, `<div id="app"></div>`) {
+		t.Fatalf("first visit mount did not follow script: %s", html)
+		return nil
+	}
+	return []byte(raw)
+}
+
+func decodeStartPage(t *testing.T, data []byte) startPage {
+	t.Helper()
+	var page startPage
+	if err := json.Unmarshal(data, &page); err != nil {
+		t.Fatalf("decode page JSON %s: %v", data, err)
+		return startPage{}
+	}
+	return page
+}

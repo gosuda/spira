@@ -1,0 +1,178 @@
+package protocol_test
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/gosuda/spira/fault/faulttest"
+	"github.com/gosuda/spira/internal/inertia/protocol"
+	"github.com/gosuda/spira/web"
+)
+
+const cookieName = "__Host-spira-inertia"
+
+func carryCookie(t *testing.T, w *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	cookies := w.Header().Values("Set-Cookie")
+	if len(cookies) != 1 {
+		t.Fatalf("expected one carry cookie: %v", cookies)
+	}
+	c, err := http.ParseSetCookie(cookies[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Name != cookieName || !c.HttpOnly || !c.Secure || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("wrong cookie scope: %v", c)
+	}
+	return c
+}
+
+func TestCarryCodec(t *testing.T) {
+	req := visit("POST", "https://example.org/edit")
+	req.Header.Set("Referer", "https://example.org/form?a=1#name")
+	req.Header.Set("Cookie", cookieName+"=eyJmbGFzaCI6eyJtZXNzYWdlIjoiU2F2ZWQhIn19")
+	w := serve(t, req, protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+		protocol.AddFlash(ex, "count", 1)?
+		protocol.AddFlash(ex, "count", 2)?
+		protocol.SetFlag(ex, protocol.ClearHistory)
+		protocol.SetFlag(ex, protocol.PreserveFragment)
+		return nil, formError()
+	}})
+	if w.Code != 303 || w.Header().Get("Location") != "/form?a=1" {
+		t.Fatalf("validation: %d %v", w.Code, w.Header())
+	}
+	c := carryCookie(t, w)
+	if c.MaxAge != 300 || strings.Contains(c.Value, "=") {
+		t.Fatalf("carry lifetime or encoding: %v", c)
+	}
+	req = visit("GET", "/form?a=1")
+	req.AddCookie(c)
+	req.Header.Set("Purpose", "prefetch")
+	w = serve(t, req, page(nil))
+	expectPage(t, w, `{"component":"Users","props":{"errors":{}},"url":"/form?a=1","version":""}`)
+	if w.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("prefetch consumed carry: %v", w.Header())
+	}
+	req.Header.Del("Purpose")
+	req.Header.Set("X-Inertia-Error-Bag", "profile")
+	w = serve(t, req, page(nil))
+	expectPage(t, w, `{"component":"Users","props":{"errors":{"profile":{"name":"required","email":"invalid"}}},"url":"/form?a=1","version":"","clearHistory":true,"preserveFragment":true,"flash":{"message":"Saved!","count":2}}`)
+	if carryCookie(t, w).MaxAge >= 0 {
+		t.Fatal("used carry was not removed")
+	}
+}
+
+func TestRejectMalformedCarryWithoutLoggingItsText(t *testing.T) {
+	var log bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{})))
+	defer slog.SetDefault(prev)
+	for _, raw := range []string{`null`, `[]`, `{} {}`, `{"secret":true}`, `{"flash":[]}`, `{"errors":{"x":null}}`, `{"clearHistory":"yes"}`, `{"flash":{"a":1,"a":2}}`, `{"flash":{"message":"secret"},"errors":false}`, strings.Repeat("y", 3001)} {
+		log.Reset()
+		value := base64.RawURLEncoding.EncodeToString([]byte(raw))
+		req := visit("GET", "/")
+		req.Header.Set("Cookie", cookieName+"="+value)
+		w := serve(t, req, page(nil))
+		expectPage(t, w, `{"component":"Users","props":{"errors":{}},"url":"/","version":""}`)
+		if carryCookie(t, w).MaxAge >= 0 || strings.Count(log.String(), "inertia: carry cookie rejected") != 1 || strings.Contains(log.String(), "secret") || strings.Contains(log.String(), value) {
+			t.Fatalf("bad carry retained or disclosed: %s %v", log.String(), w.Header())
+		}
+	}
+}
+
+func TestCarryCannotInjectMarkup(t *testing.T) {
+	req := httptest.NewRequest("GET", "/", nil)
+	value := base64.RawURLEncoding.EncodeToString([]byte(`{"flash":{"x":{"</script>":["</script><b>&",123]}},"errors":{"</script>":"</script>"}}`))
+	req.Header.Set("Cookie", cookieName+"="+value)
+	w := serve(t, req, page(nil))
+	if w.Code != 200 || strings.Count(w.Body.String(), "</script>") != 1 || !strings.Contains(w.Body.String(), `\u003c/script\u003e\u003cb\u003e\u0026`) {
+		t.Fatalf("unescaped or dropped carry: %s", w.Body)
+	}
+}
+
+func TestCarryBoundAndOutsideRoute(t *testing.T) {
+	for _, n := range []int{2982, 2983} {
+		w := serve(t, visit("POST", "/"), protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+			protocol.AddFlash(ex, "a", strings.Repeat("x", n))?
+			return web.Redirect{To: "/ok"}, nil
+		}})
+		if n == 2982 {
+			if w.Code != 303 || len(carryCookie(t, w).Value) != 4000 {
+				t.Fatalf("boundary rejected: %d", w.Code)
+			}
+		} else if w.Code != 500 || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Location") != "" {
+			t.Fatalf("oversized carry: %d %v", w.Code, w.Header())
+		}
+	}
+	r := web.NewRouter()
+	r.Handle("GET", "/", func(ex *web.Context) (web.Reply, error) {
+		_, err := protocol.Open(ex, "Users")
+		if !errors.Is(err, protocol.ErrOutsideRoute) || !errors.Is(protocol.AddFlash(ex, "a", 1), protocol.ErrOutsideRoute) {
+			t.Fatalf("missing route: %v", err)
+		}
+		return protocol.MarkLocation(ex, "/ok"), nil
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, visit("GET", "/"))
+	if w.Code != 303 || w.Header().Get("Location") != "/ok" {
+		t.Fatalf("outside-route redirect: %d %v", w.Code, w.Header())
+	}
+}
+
+func TestProtocolFaults(t *testing.T) {
+	faulttest.CheckTable(t, "../../../docs/specs/inertia-internal-protocol.md", protocol.FaultsForTest())
+	for _, e := range protocol.FaultsForTest() {
+		public := faulttest.PublicJSON(t, e.Wrap(errors.New("secret <script>")))
+		faulttest.RefuseLeak(t, public, "secret", "script", string(e.Code))
+	}
+}
+
+func FuzzCarryCookie(f *testing.F) {
+	f.Add("</script>&", []byte(`{"preserveFragment":true}`))
+	f.Add("hello", []byte(`{"errors":`))
+	f.Add("x", []byte(strings.Repeat(" ", 3001)))
+	f.Fuzz(func(t *testing.T, text string, raw []byte) {
+		if len(raw) > 8192 || len(text) > 4000 || !utf8.ValidString(text) {
+			return
+		}
+		req := visit("GET", "/")
+		req.Header.Set("Cookie", cookieName+"="+base64.RawURLEncoding.EncodeToString(raw))
+		w := serve(t, req, page(nil))
+		if !jsontext.Value(w.Body.Bytes()).IsValid() || bytes.ContainsAny(w.Body.Bytes(), "<>&") {
+			t.Fatalf("unsafe page from %q: %s", raw, w.Body)
+		}
+		if len(raw) > 3000 && carryCookie(t, w).MaxAge >= 0 {
+			t.Fatal("oversize input retained")
+		}
+		posted := serve(t, visit("POST", "/"), protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+			protocol.AddFlash(ex, "a", text)?
+			return web.Redirect{To: "/"}, nil
+		}})
+		if posted.Code == 500 {
+			encoded, err := json.Marshal(text, jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+			if err != nil || len(encoded)+len(`{"flash":{"a":}}`) <= 3000 {
+				t.Fatalf("valid carry rejected: %q", text)
+			}
+			return
+		}
+		next := visit("GET", "/")
+		next.AddCookie(carryCookie(t, posted))
+		response := serve(t, next, page(nil))
+		var p struct { Flash map[string]string `json:"flash"` }
+		if err := json.Unmarshal(response.Body.Bytes(), &p); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := p.Flash["a"]; !ok || got != text {
+			t.Fatalf("round trip %q: %s", text, response.Body)
+		}
+	})
+}

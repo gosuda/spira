@@ -9,7 +9,7 @@ import (
 	"github.com/gosuda/spira/db"
 )
 
-const ListOrdersForUserQuery = `SELECT id, user_id, status, total, version, created_at
+const ListOrdersForUserQuery = `SELECT id, user_id, status, total, version, created_at, note
 FROM orders
 WHERE user_id = ?
 ORDER BY id DESC`
@@ -22,7 +22,7 @@ func ListOrdersForUser(ctx context.Context, q db.Querier, UserID UserID) ([]Orde
 	return rows, nil
 }
 
-const GetOrderQuery = `SELECT id, user_id, status, total, version, created_at
+const GetOrderQuery = `SELECT id, user_id, status, total, version, created_at, note
 FROM orders
 WHERE id = ?`
 

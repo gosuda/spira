@@ -1,0 +1,7 @@
+package inertia
+
+import "github.com/gosuda/spira/fault"
+
+func FaultsForTest() []*fault.Error {
+	return faults()
+}

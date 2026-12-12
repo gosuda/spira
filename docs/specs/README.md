@@ -38,6 +38,9 @@ A file that starts with the line `Status: specified; the package is not in the t
 ## Pages and the browser
 
 - [view](view.md): typed HTML nodes, islands and late slots.
+- [inertia](inertia.md): Inertia pages, their props and the protocol rules.
+- [internal/inertia/protocol](inertia-internal-protocol.md): page encoding, visit selection and redirects.
+- [inertia/inertiatest](inertia-inertiatest.md): requests and response checks for application tests.
 - [asset](asset.md): the Vite manifest and the tags of an entry.
 - [frontend](frontend.md): the browser workspace and its island adapters.
 - [live](live.md): server-sent events.

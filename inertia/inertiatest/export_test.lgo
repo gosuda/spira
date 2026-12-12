@@ -1,0 +1,26 @@
+package inertiatest
+
+import (
+	"fmt"
+	"net/http/httptest"
+)
+
+type Recorder struct {
+	Failed  bool
+	Message string
+}
+
+func (r *Recorder) Helper() {}
+
+func (r *Recorder) Fatalf(format string, args ...any) {
+	r.Failed = true
+	r.Message = fmt.Sprintf(format, args...)
+}
+
+func ReadRecorded(r *Recorder, rec *httptest.ResponseRecorder) Page {
+	return readPage(r, rec)
+}
+
+func PropRecorded[T any](r *Recorder, p Page, name string) T {
+	return decodeProp[T](r, p, name)
+}

@@ -1,0 +1,323 @@
+package protocol_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"math"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/internal/inertia/protocol"
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+)
+
+type user struct {
+	Name string `json:"name"`
+}
+
+type lazy struct {
+	rule protocol.Rule
+	load func(context.Context) (string, error)
+}
+
+func (p lazy) Rule() protocol.Rule { return p.rule }
+
+func (p lazy) Encode(ctx context.Context, out *bytes.Buffer) error {
+	s := p.load(ctx)?
+	return protocol.Encode(out, s)
+}
+
+type number struct {
+	rule protocol.Rule
+	n    int64
+}
+
+func (p number) Rule() protocol.Rule { return p.rule }
+
+func (p number) Encode(ctx context.Context, out *bytes.Buffer) error {
+	return protocol.Encode(out, p.n)
+}
+
+func document(ex *web.Context, component string, mount view.Node) view.Node {
+	return view.Html(view.Head(), view.Body(mount))
+}
+
+func page(add func(*protocol.Doc) error) protocol.Route {
+	return protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+		doc := protocol.Open(ex, "Users")?
+		if add != nil {
+			add(doc)?
+		}
+		return protocol.Close(ex, doc, protocol.Shell{ID: "app", Layout: document})
+	}}
+}
+
+func expectPage(t *testing.T, w *httptest.ResponseRecorder, expected string) {
+	t.Helper()
+	if w.Code != 200 || w.Header().Get("X-Inertia") != "true" || w.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("page response %d %v: %s", w.Code, w.Header(), w.Body)
+	}
+	got := jsontext.Value(w.Body.Bytes())
+	want := jsontext.Value(expected)
+	if err := got.Canonicalize(); err != nil {
+		t.Fatalf("invalid page: %v: %s", err, w.Body)
+	}
+	if err := want.Canonicalize(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
+
+func TestOnlySelectedPropsRunInOrder(t *testing.T) {
+	var loaded []string
+	prop := func(name string, when protocol.When) lazy {
+		return lazy{rule: protocol.Rule{When: when}, load: func(ctx context.Context) (string, error) {
+			loaded = append(loaded, name)
+			return name, nil
+		}}
+	}
+	route := page(func(doc *protocol.Doc) error {
+		protocol.AddPage(doc, "auth", prop("auth", protocol.Regular))?
+		protocol.AddPage(doc, "skip", prop("skip", protocol.Optional))?
+		protocol.AddPage(doc, "foo", prop("foo", protocol.Deferred))?
+		protocol.AddPage(doc, "bar", prop("bar", protocol.Deferred))?
+		protocol.AddPage(doc, "-", prop("hidden", protocol.Always))?
+		protocol.AddShared(doc, "foo", prop("shadowed", protocol.Always))?
+		protocol.AddShared(doc, "csrf", prop("csrf", protocol.Always))?
+		return nil
+	})
+	for _, component := range []string{"Users", "Other"} {
+		loaded = nil
+		req := visit("GET", "/users/?p=1&sort=name")
+		req.Header.Set("X-Inertia-Partial-Component", component)
+		req.Header.Set("X-Inertia-Partial-Data", " ,auth.user, foo, skip,bar")
+		req.Header.Set("X-Inertia-Partial-Except", " bar, csrf ")
+		w := serve(t, req, route)
+		if component == "Users" {
+			expectPage(t, w, `{"component":"Users","props":{"auth":"auth","skip":"skip","foo":"foo","csrf":"csrf","errors":{}},"url":"/users/?p=1&sort=name","version":"","sharedProps":["csrf"]}`)
+			if !slices.Equal(loaded, []string{"auth", "skip", "foo", "csrf"}) {
+				t.Fatalf("partial loads: %v", loaded)
+			}
+		} else {
+			expectPage(t, w, `{"component":"Users","props":{"auth":"auth","csrf":"csrf","errors":{}},"url":"/users/?p=1&sort=name","version":"","sharedProps":["csrf"],"deferredProps":{"default":["foo","bar"]}}`)
+			if !slices.Equal(loaded, []string{"auth", "csrf"}) {
+				t.Fatalf("full loads: %v", loaded)
+			}
+		}
+	}
+}
+
+func TestCachedDeferredPropKeepsItsGroup(t *testing.T) {
+	req := visit("GET", "/")
+	req.Header.Set("X-Inertia-Except-Once-Props", "auth")
+	loaded := false
+	route := page(func(doc *protocol.Doc) error {
+		return protocol.AddPage(doc, "user", lazy{
+			rule: protocol.Rule{When: protocol.Deferred, Group: "profile", Once: protocol.Once{Key: "auth"}},
+			load: func(ctx context.Context) (string, error) {
+				loaded = true
+				return "loaded", nil
+			},
+		})
+	})
+	expectPage(t, serve(t, req, route), `{"component":"Users","props":{"errors":{}},"url":"/","version":"","deferredProps":{"profile":["user"]},"onceProps":{"auth":{"prop":"user","expiresAt":null}}}`)
+	if loaded {
+		t.Fatal("full visit loaded the deferred prop")
+	}
+	req.Header.Set("X-Inertia-Partial-Component", "Users")
+	req.Header.Set("X-Inertia-Partial-Data", "user")
+	expectPage(t, serve(t, req, route), `{"component":"Users","props":{"errors":{},"user":"loaded"},"url":"/","version":"","onceProps":{"auth":{"prop":"user","expiresAt":null}}}`)
+}
+
+func TestOnceScrollAndMergeMetadata(t *testing.T) {
+	route := page(func(doc *protocol.Doc) error {
+		protocol.AddPage(doc, "list", number{rule: protocol.Rule{Scroll: protocol.Scroll{Next: "cursor", Current: "1"}}, n: 1})?
+		protocol.AddPage(doc, "foo", number{rule: protocol.Rule{Merge: protocol.Append, At: "data", MatchOn: []string{"data.id"}}, n: 2})?
+		protocol.AddPage(doc, "bar", number{rule: protocol.Rule{Merge: protocol.Deep}, n: 3})?
+		protocol.AddPage(doc, "token", number{rule: protocol.Rule{Once: protocol.Once{Key: "auth.token"}}, n: 4})?
+		return nil
+	})
+	req := visit("GET", "/")
+	req.Header.Set("X-Inertia-Except-Once-Props", "none, auth.token")
+	req.Header.Set("X-Inertia-Infinite-Scroll-Merge-Intent", "prepend")
+	expectPage(t, serve(t, req, route), `{"component":"Users","props":{"list":1,"foo":2,"bar":3,"errors":{}},"url":"/","version":"","mergeProps":["foo.data"],"prependProps":["list.data"],"matchPropsOn":["foo.data.id"],"deepMergeProps":["bar"],"scrollProps":{"list":{"pageName":"page","previousPage":null,"nextPage":"cursor","currentPage":1,"reset":false}},"onceProps":{"auth.token":{"prop":"token","expiresAt":null}}}`)
+	req.Header.Set("X-Inertia-Partial-Component", "Users")
+	req.Header.Set("X-Inertia-Partial-Except", "bar")
+	req.Header.Set("X-Inertia-Reset", " list ,foo")
+	expectPage(t, serve(t, req, route), `{"component":"Users","props":{"list":1,"foo":2,"token":4,"errors":{}},"url":"/","version":"","scrollProps":{"list":{"pageName":"page","previousPage":null,"nextPage":"cursor","currentPage":1,"reset":true}},"onceProps":{"auth.token":{"prop":"token","expiresAt":null}}}`)
+}
+
+func TestFreshExpiryUsesUnixMilliseconds(t *testing.T) {
+	req := visit("GET", "/")
+	req.Header.Set("X-Inertia-Except-Once-Props", "a")
+	before := time.Now().Add(time.Minute).UnixMilli()
+	w := serve(t, req, page(func(doc *protocol.Doc) error {
+		return protocol.AddPage(doc, "a", number{n: 7, rule: protocol.Rule{Once: protocol.Once{Fresh: true, For: time.Minute}}})
+	}))
+	after := time.Now().Add(time.Minute).UnixMilli()
+	var decoded struct {
+		Props struct { A int64 `json:"a"` } `json:"props"`
+		Once struct { A struct { Expiry int64 `json:"expiresAt"` } `json:"a"` } `json:"onceProps"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Props.A != 7 || decoded.Once.A.Expiry < before || decoded.Once.A.Expiry > after {
+		t.Fatalf("fresh prop or expiry lost: %s", w.Body)
+	}
+}
+
+func TestRescueOmitsOnlyFailedDeferredLoads(t *testing.T) {
+	req := visit("GET", "/")
+	req.Header.Set("X-Inertia-Partial-Component", "Users")
+	req.Header.Set("X-Inertia-Partial-Data", "permissions,ok")
+	p := lazy{rule: protocol.Rule{When: protocol.Deferred, Rescue: true}, load: func(ctx context.Context) (string, error) {
+		return "", errors.New("secret")
+	}}
+	route := page(func(doc *protocol.Doc) error {
+		protocol.AddPage(doc, "permissions", p)?
+		return protocol.AddPage(doc, "ok", true)
+	})
+	expectPage(t, serve(t, req, route), `{"component":"Users","props":{"ok":true,"errors":{}},"url":"/","version":"","rescuedProps":["permissions"]}`)
+	p.rule.Rescue = false
+	w := serve(t, req, route)
+	if w.Code != 500 || w.Header().Get("X-Inertia") != "" || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("unrescued failure: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func TestNamedPropCollections(t *testing.T) {
+	type Names []string
+	type Counts []int64
+	type Flags []bool
+	type IDs []uint64
+	type Prices []float32
+	type Labels map[string]string
+	type Blob []byte
+	var out bytes.Buffer
+	check := func(name, want string, err error) {
+		t.Helper()
+		if err != nil || out.String() != want {
+			t.Errorf("%s: %q, %v; want %s", name, out.String(), err, want)
+		}
+		out.Reset()
+	}
+	check("names", `["x","y"]`, protocol.Encode(&out, Names{"x", "y"}))
+	check("counts", `[-1,2]`, protocol.Encode(&out, Counts{-1, 2}))
+	check("flags", `[true,false]`, protocol.Encode(&out, Flags{true, false}))
+	check("IDs", `[18446744073709551615]`, protocol.Encode(&out, IDs{math.MaxUint64}))
+	check("prices", `[0.1]`, protocol.Encode(&out, Prices{0.1}))
+	check("labels", `{"a":"b","c":"d"}`, protocol.Encode(&out, Labels{"c": "d", "a": "b"}))
+	check("blob", `"YWI="`, protocol.Encode(&out, Blob{'a', 'b'}))
+	check("nil", "null", protocol.Encode(&out, Names(nil)))
+	check("empty", "[]", protocol.Encode(&out, Names{}))
+	check("nil blob", "null", protocol.Encode(&out, Blob(nil)))
+	check("empty blob", `""`, protocol.Encode(&out, Blob{}))
+	check("nil map", "null", protocol.Encode(&out, Labels(nil)))
+	check("empty map", "{}", protocol.Encode(&out, Labels{}))
+	check("JSON method", `{"ok":true}`, protocol.Encode(&out, jsontext.Value(`{"ok":true}`)))
+}
+
+func TestNamedPropCollectionErrors(t *testing.T) {
+	type Rows [][]string
+	type Totals map[string]int
+	type Prices []float64
+	for name, err := range map[string]error{
+		"nested slice": protocol.Encode(&bytes.Buffer{}, Rows{{"a"}}),
+		"integer map":  protocol.Encode(&bytes.Buffer{}, Totals{"a": 1}),
+		"nonfinite":    protocol.Encode(&bytes.Buffer{}, Prices{math.Inf(1)}),
+	} {
+		if !errors.Is(err, protocol.ErrEncode) {
+			t.Errorf("%s: got %v, want ErrEncode", name, err)
+		}
+	}
+}
+
+func TestStaticPropCollections(t *testing.T) {
+	w := serve(t, visit("GET", "/"), page(func(doc *protocol.Doc) error {
+		protocol.AddPage(doc, "counts", []int64{-1, 0, 42})?
+		protocol.AddPage(doc, "votes", []bool{true, false})?
+		protocol.AddPage(doc, "raw", []byte{0x61, 0x62})?
+		protocol.AddPage(doc, "prices", []float32{1.25, 0.1})?
+		protocol.AddPage(doc, "empty", []string{})?
+		return protocol.AddPage(doc, "labels", map[string]string{"<": "x", "a": "y"})
+	}))
+	expectPage(t, w, `{"component":"Users","props":{"counts":[-1,0,42],"votes":[true,false],"raw":"YWI=","prices":[1.25,0.1],"empty":[],"labels":{"<":"x","a":"y"},"errors":{}},"url":"/","version":""}`)
+}
+
+func TestDuplicateOnceKeyDoesNotEmitAmbiguousJSON(t *testing.T) {
+	w := serve(t, visit("GET", "/"), page(func(doc *protocol.Doc) error {
+		rule := protocol.Rule{Once: protocol.Once{Key: "same"}}
+		protocol.AddPage(doc, "one", number{rule: rule})?
+		return protocol.AddPage(doc, "two", number{rule: rule})
+	}))
+	if w.Code != 500 || w.Header().Get("X-Inertia") != "" {
+		t.Fatalf("ambiguous metadata: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPageScriptIsSafeAndRoundTrips(t *testing.T) {
+	const text = "</script><script>alert(1)</script>\u2028&\u2029"
+	req := httptest.NewRequest("GET", "/", nil)
+	w := serve(t, req, page(func(doc *protocol.Doc) error {
+		protocol.AddPage(doc, "user", user{Name: text})?
+		protocol.AddPage(doc, "note", text)?
+		return protocol.AddPage(doc, "list", []string{text})
+	}))
+	body := w.Body.String()
+	_, rest, start := strings.Cut(body, `<script data-page="app" type="application/json">`)
+	payload, _, end := strings.Cut(rest, `</script><div id="app"></div>`)
+	if !start || !end || strings.Count(body, "</script>") != 1 || strings.ContainsAny(payload, "<>&\u2028\u2029") || w.Header().Get("X-Inertia") != "" || w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+		t.Fatalf("unsafe document %s", body)
+	}
+	var decoded struct {
+		Props struct {
+			User user `json:"user"`
+			Note string `json:"note"`
+			List []string `json:"list"`
+		} `json:"props"`
+	}
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Props.User.Name != text || decoded.Props.Note != text || !slices.Equal(decoded.Props.List, []string{text}) {
+		t.Fatalf("lost string data: %s", payload)
+	}
+}
+
+func TestEncodingFailureDoesNotCommitOrConsume(t *testing.T) {
+	req := visit("GET", "/")
+	req.Header.Set("Cookie", "__Host-spira-inertia=eyJjbGVhckhpc3RvcnkiOnRydWV9")
+	w := serve(t, req, page(func(doc *protocol.Doc) error { return protocol.AddPage(doc, "bad", math.NaN()) }))
+	if w.Code != 500 || w.Header().Get("X-Inertia") != "" || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("partial page committed: %d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+func FuzzVisitLists(f *testing.F) {
+	f.Add(" foo, ,bar,baz ", "bar")
+	f.Add(", ,", "")
+	f.Add("a.b,ab", "a")
+	f.Fuzz(func(t *testing.T, list, key string) {
+		want := false
+		for _, part := range strings.Split(list, ",") {
+			if key != "" && strings.TrimSpace(part) == key {
+				want = true
+			}
+		}
+		for _, input := range []string{list, strings.ReplaceAll(list, ",", ", ")} {
+			if protocol.List(input).Contains(key) != want {
+				t.Fatalf("%q contains %q: want %t", input, key, want)
+			}
+		}
+	})
+}

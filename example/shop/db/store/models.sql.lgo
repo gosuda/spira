@@ -46,6 +46,7 @@ type Order struct {
 	Total int64 `col:"total"`
 	Version int64 `col:"version"`
 	CreatedAt time.Time `col:"created_at"`
+	Note string `col:"note"`
 }
 
 type Product struct {
@@ -97,6 +98,10 @@ var sqlcSpiraPrepareAllQueries = [...]struct {
 	{"SearchProducts", SearchProductsQuery},
 	{"GetProduct", GetProductQuery},
 	{"ListRecommendedProducts", ListRecommendedProductsQuery},
+	{"ListOrderHistory", ListOrderHistoryQuery},
+	{"OrderTotals", OrderTotalsQuery},
+	{"ShopperCartQuantity", ShopperCartQuantityQuery},
+	{"SaveOrderNote", SaveOrderNoteQuery},
 	{"ListOrdersForUser", ListOrdersForUserQuery},
 	{"GetOrder", GetOrderQuery},
 	{"ListOrderLines", ListOrderLinesQuery},

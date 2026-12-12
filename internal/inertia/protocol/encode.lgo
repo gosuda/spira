@@ -1,0 +1,129 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"errors"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+
+	rtjson "logos/rt/json"
+)
+
+func quote(out *bytes.Buffer, text string) {
+	out.Grow(len(text) + 2)
+	b := append(out.AvailableBuffer(), '"')
+	b = rtjson.AppendEscaped(b, text)
+	out.Write(append(b, '"'))
+}
+
+func member(out *bytes.Buffer, key string) {
+	if out.Bytes()[out.Len()-1] != '{' {
+		out.WriteByte(',')
+	}
+	quote(out, key)
+	out.WriteByte(':')
+}
+
+func stringsJSON(out *bytes.Buffer, values []string) {
+	out.WriteByte('[')
+	for i, s := range values {
+		if i != 0 {
+			out.WriteByte(',')
+		}
+		quote(out, s)
+	}
+	out.WriteByte(']')
+}
+
+func Encode[T any](out *bytes.Buffer, value T) error {
+	const switch T {
+	case json.Marshaler:
+		raw, err := value.MarshalJSON()
+		if err != nil {
+			return ErrEncode.Wrap(err)
+		}
+		return writeJSON(out, raw)
+	case ~string:
+		quote(out, string(value))
+	case ~bool:
+		out.Write(strconv.AppendBool(out.AvailableBuffer(), bool(value)))
+	case ~int, ~int8, ~int16, ~int32, ~int64:
+		out.Write(strconv.AppendInt(out.AvailableBuffer(), int64(value), 10))
+	case ~uint, ~uint8, ~uint16, ~uint32, ~uint64:
+		out.Write(strconv.AppendUint(out.AvailableBuffer(), uint64(value), 10))
+	case ~float32:
+		return writeFloat(out, float64(value), 32)
+	case ~float64:
+		return writeFloat(out, float64(value), 64)
+	case ~[]byte:
+		writeBytes(out, value)
+	case ~[]string, ~[]bool, ~[]int, ~[]int8, ~[]int16, ~[]int32, ~[]int64, ~[]uint, ~[]uint16, ~[]uint32, ~[]uint64, ~[]float32, ~[]float64:
+		return writeSlice(out, value)
+	case ~map[string]string:
+		stringMap(out, value)
+	default:
+		return ErrEncode.Wrap(errors.New("inertia: value needs a static JSON encoder"))
+	}
+	return nil
+}
+
+func writeBytes(out *bytes.Buffer, value []byte) {
+	if value == nil {
+		out.WriteString("null")
+		return
+	}
+	out.Grow(base64.StdEncoding.EncodedLen(len(value)) + 2)
+	out.Write(rtjson.AppendBase64(out.AvailableBuffer(), value))
+}
+
+func writeSlice[T any](out *bytes.Buffer, values []T) error {
+	if values == nil {
+		out.WriteString("null")
+		return nil
+	}
+	out.WriteByte('[')
+	for i, v := range values {
+		if i != 0 {
+			out.WriteByte(',')
+		}
+		Encode(out, v)?
+	}
+	out.WriteByte(']')
+	return nil
+}
+
+func stringMap(out *bytes.Buffer, values map[string]string) {
+	if values == nil {
+		out.WriteString("null")
+		return
+	}
+	out.WriteByte('{')
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		member(out, name)
+		quote(out, values[name] ?? "")
+	}
+	out.WriteByte('}')
+}
+
+func writeJSON(out *bytes.Buffer, raw []byte) error {
+	out.Grow(len(raw))
+	b, err := jsontext.AppendFormat(out.AvailableBuffer(), raw, jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))
+	if err != nil {
+		return ErrEncode.Wrap(err)
+	}
+	out.Write(b)
+	return nil
+}
+
+func writeFloat(out *bytes.Buffer, v float64, bits int) error {
+	if math.IsInf(v, 0) || math.IsNaN(v) {
+		return ErrEncode.Wrap(errors.New("inertia: non-finite number"))
+	}
+	out.Write(jsontext.AppendFloat(out.AvailableBuffer(), v, bits))
+	return nil
+}

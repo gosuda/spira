@@ -7,7 +7,14 @@ import { defineConfig } from "vite";
 export default defineConfig({
 	root: fileURLToPath(new URL(".", import.meta.url)),
 	resolve: {
-		dedupe: ["@solidjs/web", "react", "react-dom", "solid-js", "svelte"],
+		dedupe: [
+			"@inertiajs/svelte",
+			"@solidjs/web",
+			"react",
+			"react-dom",
+			"solid-js",
+			"svelte",
+		],
 	},
 	server: {
 		cors: {
@@ -23,7 +30,10 @@ export default defineConfig({
 		manifest: true,
 		outDir: "dist",
 		rolldownOptions: {
-			input: fileURLToPath(new URL("./src/entry.ts", import.meta.url)),
+			input: {
+				entry: fileURLToPath(new URL("./src/entry.ts", import.meta.url)),
+				inertia: fileURLToPath(new URL("./src/inertia.ts", import.meta.url)),
+			},
 		},
 	},
 });

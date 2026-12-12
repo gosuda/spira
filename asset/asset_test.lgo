@@ -73,6 +73,60 @@ func renderTags(t *testing.T, n view.Node) string {
 	return b.String()
 }
 
+func TestManifestVersionChangesWithManifestBytes(t *testing.T) {
+	const original = `{"entry":{"file":"assets/entry-1.js"},"dep":{"file":"assets/dep-1.js"}}`
+	const changed = `{"entry":{"file":"assets/entry-1.js"},"dep":{"file":"assets/dep-2.js"}}`
+	for _, tc := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{"first load", original, "1f9a55f9d64512f9976f02b06dc9288c"},
+		{"second load", original, "1f9a55f9d64512f9976f02b06dc9288c"},
+		{"changed dependency", changed, "9afc5a82dd3f944a074917f581446abb"},
+		{"trailing newline", original + "\n", "16c755e3128c427316e948e99f8eb16c"},
+		{"empty object", `{}`, "44136fa355b3678a1146ad16f7e8649e"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const manifestPath = ".vite/manifest.json"
+			m, err := asset.Load(fstest.MapFS{
+				manifestPath: &fstest.MapFile{Data: []byte(tc.data)},
+			}, manifestPath)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+				return
+			}
+			if m == nil {
+				t.Fatal("Load returned no manifest and no error")
+				return
+			}
+			if got := m.Version(); got != tc.want {
+				t.Fatalf("Version() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDevManifestVersionIsEmpty(t *testing.T) {
+	if got := asset.Dev("http://localhost:5173").Version(); got != "" {
+		t.Fatalf("Version() = %q, want empty", got)
+	}
+}
+
+func TestManifestVersionDoesNotAllocate(t *testing.T) {
+	m := loadManifest(t)
+	var version string
+	allocs := testing.AllocsPerRun(100, func() {
+		version = m.Version()
+	})
+	if version == "" {
+		t.Fatal("production version is empty")
+	}
+	if allocs != 0 {
+		t.Fatalf("Version() allocated %g times per call, want 0", allocs)
+	}
+}
+
 func TestTagsEmitDocumentOrder(t *testing.T) {
 	m := loadManifest(t)
 	n, err := m.Tags("src/entry.ts")

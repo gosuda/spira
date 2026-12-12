@@ -1,11 +1,11 @@
 -- name: ListOrdersForUser :many
-SELECT id, user_id, status, total, version, created_at
+SELECT id, user_id, status, total, version, created_at, note
 FROM orders
 WHERE user_id = ?
 ORDER BY id DESC;
 
 -- name: GetOrder :one
-SELECT id, user_id, status, total, version, created_at
+SELECT id, user_id, status, total, version, created_at, note
 FROM orders
 WHERE id = ?;
 

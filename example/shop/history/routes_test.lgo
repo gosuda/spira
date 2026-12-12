@@ -1,0 +1,244 @@
+package history_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/asset"
+	"github.com/gosuda/spira/auth"
+	"github.com/gosuda/spira/db"
+	shopdb "github.com/gosuda/spira/example/shop/db"
+	"github.com/gosuda/spira/example/shop/history"
+	"github.com/gosuda/spira/inertia/inertiatest"
+	"github.com/gosuda/spira/migrate"
+	"github.com/gosuda/spira/web"
+
+	_ "modernc.org/sqlite"
+)
+
+func historyRouter(t *testing.T) *web.Router {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool, err := db.OpenSQLiteImmediate("file:"+t.Name()+"?mode=memory&cache=shared&_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatalf("open history database: %v", err)
+		panic("unreachable")
+	}
+	if pool == nil {
+		t.Fatal("missing history database")
+		panic("unreachable")
+	}
+	t.Cleanup(func() {
+		stop, done := context.WithTimeout(context.Background(), 10*time.Second)
+		defer done()
+		if err := pool.Stop(stop); err != nil {
+			t.Errorf("stop history database: %v", err)
+		}
+	})
+	if err := seedHistory(ctx, pool); err != nil {
+		t.Fatalf("seed order history: %v", err)
+	}
+	sessions := &auth.Sessions{Store: auth.NewMemoryStore()}
+	digest := sha256.Sum256([]byte("shopper"))
+	if err := sessions.Store.Save(ctx, hex.EncodeToString(digest[:]), auth.Principal{ID: "1"}, time.Hour); err != nil {
+		t.Fatalf("save session: %v", err)
+	}
+	r := web.NewRouter()
+	r.Use(auth.Authenticate(sessions.Authenticator()))
+	if err := history.Mount(r, pool, asset.Dev("http://localhost:5173")); err != nil {
+		t.Fatalf("mount history: %v", err)
+	}
+	return r
+}
+
+func seedHistory(ctx context.Context, pool *db.Pool) error {
+	steps := migrate.Load(shopdb.FS())?
+	migrate.Apply(ctx, pool, steps)?
+	pool.ExecContext(ctx, `INSERT INTO users (id, name, password_hash) VALUES (1, 'Ada', ''), (2, 'Ben', '')`)?
+	pool.ExecContext(ctx, `INSERT INTO products (id, name, price, stock, created_at) VALUES (1, 'Mug', 900, 20, '2026-01-01 10:00:00')`)?
+	pool.ExecContext(ctx, `INSERT INTO cart_items (owner_kind, owner_key, product_id, quantity) VALUES ('user', '1', 1, 3), ('user', '2', 1, 7)`)?
+	for id := 1; id <= 10; id++ {
+		pool.ExecContext(ctx, `INSERT INTO orders (id, user_id, status, total, created_at) VALUES (?, 1, 'open', 1500, '2026-01-02 10:00:00')`, id)?
+	}
+	pool.ExecContext(ctx, `INSERT INTO orders (id, user_id, status, total, created_at) VALUES (11, 1, 'cancelled', 2400, '2026-01-03 10:00:00'), (12, 2, 'open', 12345, '2026-01-04 10:00:00')`)?
+	pool.ExecContext(ctx, `INSERT INTO order_lines (order_id, product_id, quantity, unit_price) VALUES (1, 1, 2, 750), (12, 1, 1, 12345)`)?
+	return nil
+}
+
+func visit(r *web.Router, req *http.Request) *httptest.ResponseRecorder {
+	req.Header.Set("Cookie", "__Host-spira=shopper; "+req.Header.Get("Cookie"))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHistoryScrollAndDeferredTotalsStayWithTheShopper(t *testing.T) {
+	r := historyRouter(t)
+	first := inertiatest.Read(t, visit(r, httptest.NewRequest("GET", "/history", nil)))
+	if first.Component != "History/Index" || !slices.Equal(first.MergeProps, []string{"orders.data"}) {
+		t.Fatalf("history component %q, merge %v", first.Component, first.MergeProps)
+	}
+	if _, present := first.Props["totals"]; present || !slices.Equal(first.DeferredProps["default"] ?? nil, []string{"totals"}) {
+		t.Fatalf("totals not deferred: %v", first.DeferredProps)
+	}
+	if inertiatest.Prop[int64](t, first, "cartCount") != 3 || (inertiatest.Prop[map[string]string](t, first, "user")["id"] ?? "") != "1" {
+		t.Fatal("shared props did not identify the shopper and sum their cart quantities")
+	}
+	orders := inertiatest.Prop[struct { Data []struct { ID string `json:"id"` } `json:"data"` }](t, first, "orders")
+	if len(orders.Data) != 10 || orders.Data[0].ID != "11" || orders.Data[9].ID != "2" {
+		t.Fatalf("first window: %+v", orders)
+	}
+	var scroll struct {
+		PageName string `json:"pageName"`
+		Next     int64  `json:"nextPage"`
+	}
+	if err := json.Unmarshal(first.ScrollProps["orders"] ?? nil, &scroll); err != nil {
+		t.Fatalf("read scroll: %v", err)
+	}
+	next := inertiatest.Visit("GET", $"/history?{scroll.PageName}={scroll.Next}", inertiatest.Headers{Component: first.Component, Only: []string{"orders"}})
+	next.Header.Set("X-Inertia-Infinite-Scroll-Merge-Intent", "append")
+	last := inertiatest.Read(t, visit(r, next))
+	remaining := inertiatest.Prop[struct { Data []struct { ID string `json:"id"` } `json:"data"` }](t, last, "orders")
+	if len(remaining.Data) != 1 || remaining.Data[0].ID != "1" || !slices.Equal(last.MergeProps, []string{"orders.data"}) {
+		t.Fatalf("second window: %+v, merge %v", remaining, last.MergeProps)
+	}
+	if _, present := last.Props["cartCount"]; present {
+		t.Fatal("orders-only request loaded cartCount")
+	}
+	partial := inertiatest.Visit("GET", "/history?status=open", inertiatest.Headers{Component: first.Component, Only: []string{"totals", "filters"}})
+	p := inertiatest.Read(t, visit(r, partial))
+	totals := inertiatest.Prop[struct { Count int64 `json:"count"`; Amount string `json:"amount"` }](t, p, "totals")
+	filters := inertiatest.Prop[map[string]string](t, p, "filters")
+	if totals.Count != 10 || totals.Amount != "$150.00" || (filters["status"] ?? "") != "open" {
+		t.Fatalf("filtered history totals %+v, filters %v", totals, filters)
+	}
+}
+
+func TestHistoryShowsSalePricesAndLoadsTheReceiptOnlyOnRequest(t *testing.T) {
+	r := historyRouter(t)
+	first := inertiatest.Read(t, visit(r, inertiatest.Visit("GET", "/history/1", inertiatest.Headers{})))
+	if _, present := first.Props["receipt"]; present || first.Component != "History/Show" {
+		t.Fatalf("unexpected order page: %+v", first)
+	}
+	lines := inertiatest.Prop[struct {
+		Data []struct {
+			Product  string `json:"product"`
+			Quantity int64  `json:"quantity"`
+			Price    string `json:"price"`
+		} `json:"data"`
+	}](t, first, "lines").Data
+	if len(lines) != 1 || lines[0].Product != "Mug" || lines[0].Quantity != 2 || lines[0].Price != "$7.50" {
+		t.Fatalf("order lines: %+v", lines)
+	}
+	req := inertiatest.Visit("GET", "/history/1", inertiatest.Headers{Component: first.Component, Only: []string{"receipt"}})
+	p := inertiatest.Read(t, visit(r, req))
+	if receipt := inertiatest.Prop[string](t, p, "receipt"); !strings.Contains(receipt, "$15.00") || !strings.Contains(receipt, "Mug") {
+		t.Fatalf("receipt does not reflect this sale: %q", receipt)
+	}
+	if _, present := p.Props["lines"]; present {
+		t.Fatal("receipt-only request also sent order lines")
+	}
+}
+
+func TestHistoryConcealsOtherShoppersOrders(t *testing.T) {
+	r := historyRouter(t)
+	for _, id := range []string{"12", "999", "invalid"} {
+		for _, action := range []string{"", "/cancel", "/note"} {
+			method := "GET"
+			if action != "" {
+				method = "POST"
+			}
+			req := inertiatest.Visit(method, "/history/"+id+action, inertiatest.Headers{})
+			if action == "/note" {
+				req.Header.Set("Content-Type", "application/json")
+				req.Body = io.NopCloser(strings.NewReader(`{"note":"private"}`))
+			}
+			rec := visit(r, req)
+			p := inertiatest.Read(t, rec)
+			failure := inertiatest.Prop[struct { Code string `json:"code"` }](t, p, "error")
+			if rec.Code != 404 || p.Component != "History/Error" || failure.Code != "orders.unknown_order" {
+				t.Fatalf("%s %s: status %d, page %s, failure %+v", method, req.URL, rec.Code, p.Component, failure)
+			}
+		}
+	}
+}
+
+func noteRequest(body string, headers inertiatest.Headers) *http.Request {
+	req := inertiatest.Visit("POST", "/history/1/note", headers)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Referer", "http://example.com/history/1")
+	req.Body = io.NopCloser(strings.NewReader(body))
+	return req
+}
+
+func follow(t *testing.T, r *web.Router, rec *httptest.ResponseRecorder) inertiatest.Page {
+	t.Helper()
+	if rec.Code != 303 || rec.Header().Get("Location") != "/history/1" {
+		t.Fatalf("expected redirect to order 1, got %d %v: %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	req := inertiatest.Visit("GET", "/history/1", inertiatest.Headers{})
+	for _, cookie := range rec.Result().Cookies() {
+		req.AddCookie(cookie)
+	}
+	return inertiatest.Read(t, visit(r, req))
+}
+
+func TestHistoryNoteValidationNeverSavesUntilSubmit(t *testing.T) {
+	r := historyRouter(t)
+	check := inertiatest.Headers{Precognition: true, ValidateOnly: []string{"note"}}
+	const bad = `{"note":" x "}`
+	for _, body := range []string{bad, `{"note":"`+strings.Repeat("a", 501)+`"}`} {
+		if rec := visit(r, noteRequest(body, check)); rec.Code != 422 || !strings.Contains(rec.Body.String(), `"note"`) {
+			t.Fatalf("invalid preview: %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	const valid = `{"note":"Leave with reception"}`
+	if rec := visit(r, noteRequest(valid, check)); rec.Code != 204 || rec.Header().Get("Precognition-Success") != "true" {
+		t.Fatalf("valid preview: %d %s", rec.Code, rec.Body.String())
+	}
+	failed := follow(t, r, visit(r, noteRequest(bad, inertiatest.Headers{})))
+	errs := inertiatest.Prop[map[string]string](t, failed, "errors")
+	if (errs["note"] ?? "") == "" || inertiatest.Prop[string](t, failed, "note") != "" {
+		t.Fatalf("failed submit lost validation errors or persisted a preview: %v", errs)
+	}
+	saved := follow(t, r, visit(r, noteRequest(valid, inertiatest.Headers{})))
+	if inertiatest.Prop[string](t, saved, "note") != "Leave with reception" {
+		t.Fatal("submitted note did not survive the redirect")
+	}
+}
+
+func TestHistoryCancelFlashesOnceThenReturnsConflict(t *testing.T) {
+	r := historyRouter(t)
+	post := func() *httptest.ResponseRecorder {
+		return visit(r, inertiatest.Visit("POST", "/history/1/cancel", inertiatest.Headers{}))
+	}
+	cancelled := follow(t, r, post())
+	order := inertiatest.Prop[struct { Status string `json:"status"` }](t, cancelled, "order")
+	if order.Status != "cancelled" || len(cancelled.Flash["notice"] ?? nil) == 0 {
+		t.Fatalf("cancelled order: %+v, flash %v", order, cancelled.Flash)
+	}
+	rec := post()
+	p := inertiatest.Read(t, rec)
+	failure := inertiatest.Prop[struct { Code string `json:"code"`; Status int32 `json:"status"` }](t, p, "error")
+	if rec.Code != 409 || p.Component != "History/Error" || failure.Status != 409 || failure.Code != "orders.already_cancelled" || len(p.Flash) != 0 {
+		t.Fatalf("second cancellation: status %d, page %+v", rec.Code, p)
+	}
+}
+
+func TestHistoryCatalogLeavesInertia(t *testing.T) {
+	r := historyRouter(t)
+	rec := visit(r, inertiatest.Visit("GET", "/history/catalog", inertiatest.Headers{}))
+	if rec.Code != 409 || rec.Header().Get("X-Inertia-Location") != "/catalog" {
+		t.Fatalf("catalog handoff: %d %v", rec.Code, rec.Header())
+	}
+}

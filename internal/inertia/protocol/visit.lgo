@@ -1,0 +1,142 @@
+package protocol
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/gosuda/spira/web"
+)
+
+type List string
+
+func (list List) Contains(key string) bool {
+	if key == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(string(list), ",") {
+		if strings.TrimSpace(part) == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (list List) selects(name string) bool {
+	for part := range strings.SplitSeq(string(list), ",") {
+		root, _, _ := strings.Cut(strings.TrimSpace(part), ".")
+		if root == name {
+			return true
+		}
+	}
+	return false
+}
+
+type Visit struct {
+	Inertia       bool
+	Prefetch      bool
+	Precognition  bool
+	Version       string
+	Component     string
+	Only          List
+	Except        List
+	Reset         List
+	ExceptOnce    List
+	ValidateOnly  List
+	ErrorBag      string
+	PrependScroll bool
+	appendScroll  bool
+}
+
+func ReadVisit(h http.Header) Visit {
+	intent := h.Get("X-Inertia-Infinite-Scroll-Merge-Intent")
+	return Visit{
+		Inertia:       h.Get("X-Inertia") != "",
+		Prefetch:      h.Get("Purpose") == "prefetch" || strings.HasPrefix(h.Get("Sec-Purpose"), "prefetch"),
+		Precognition:  h.Get("Precognition") == "true",
+		Version:       h.Get("X-Inertia-Version"),
+		Component:     h.Get("X-Inertia-Partial-Component"),
+		Only:          List(h.Get("X-Inertia-Partial-Data")),
+		Except:        List(h.Get("X-Inertia-Partial-Except")),
+		Reset:         List(h.Get("X-Inertia-Reset")),
+		ExceptOnce:    List(h.Get("X-Inertia-Except-Once-Props")),
+		ValidateOnly:  List(h.Get("Precognition-Validate-Only")),
+		ErrorBag:      h.Get("X-Inertia-Error-Bag"),
+		PrependScroll: intent == "prepend",
+		appendScroll:  intent == "append",
+	}
+}
+
+func vary(h http.Header, name string) {
+	for _, line := range h.Values("Vary") {
+		for field := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(field), name) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", name)
+}
+
+func BackTarget(req *http.Request) string {
+	u, err := url.Parse(req.Referer())
+	if err != nil || u.User != nil || u.Host == "" || !sameAuthority(req, u) {
+		return "/"
+	}
+	scheme := "http"
+	if req.TLS != nil {
+		scheme = "https"
+	}
+	if u.Scheme != scheme || strings.HasPrefix(u.Path, "//") || strings.HasPrefix(u.Path, `/\`) {
+		return "/"
+	}
+	return u.RequestURI()
+}
+
+func MarkLocation(ex *web.Context, to string) web.Reply {
+	if state := web.Get(ex, routeKey); state != nil {
+		state.location = to
+	}
+	return web.Redirect{To: to}
+}
+
+func sameAuthority(req *http.Request, target *url.URL) bool {
+	origin := url.URL{Host: req.Host, Scheme: "http"}
+	if req.TLS != nil {
+		origin.Scheme = "https"
+	}
+	port := func(u *url.URL) string {
+		scheme := u.Scheme
+		if scheme == "" {
+			scheme = origin.Scheme
+		}
+		p := u.Port()
+		if scheme == "http" && p == "80" || scheme == "https" && p == "443" {
+			return ""
+		}
+		return p
+	}
+	return strings.EqualFold(origin.Hostname(), target.Hostname()) && port(&origin) == port(target)
+}
+
+func (s *requestState) redirect(ex *web.Context, d web.Redirect) web.Reply {
+	u, err := url.Parse(d.To)
+	if err != nil || u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
+		return d
+	}
+	if s.location != "" && s.location == d.To || u.Host != "" && !sameAuthority(ex.Request, u) {
+		ex.ResponseHeader().Set("X-Inertia-Location", d.To)
+		return web.Empty{Status: http.StatusConflict}
+	}
+	if !s.visit.Prefetch && strings.Contains(d.To, "#") {
+		ex.ResponseHeader().Set("X-Inertia-Redirect", d.To)
+		return web.Empty{Status: http.StatusConflict}
+	}
+	if d.Status == http.StatusMovedPermanently || d.Status == http.StatusFound {
+		switch ex.Request.Method {
+		case http.MethodPut, http.MethodPatch, http.MethodDelete, "QUERY":
+			d.Status = http.StatusSeeOther
+		}
+	}
+	return d
+}

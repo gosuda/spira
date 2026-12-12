@@ -1,0 +1,45 @@
+package start
+
+import (
+	"strings"
+
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/validate"
+	"github.com/gosuda/spira/web"
+)
+
+type Shared struct{}
+
+type ShowProps struct {
+	Greeting string `json:"greeting"`
+}
+
+type NoteBody struct {
+	Name string `json:"name"`
+}
+
+type NoteForm struct {
+	Fields NoteBody `body:"json"`
+}
+
+func (f NoteForm) Check() validate.Errors {
+	const maxNameBytes = 256
+	name := strings.TrimSpace(f.Fields.Name)
+	var errs validate.Errors
+	errs.Require(name != "", "name", "required", "Enter a name.")
+	errs.Require(len(name) <= maxNameBytes, "name", "length", "Enter a shorter name.")
+	return errs
+}
+
+func Mount(r *web.Router, pages *inertia.App[Shared]) {
+	inertia.Route(r, pages, inertia.Target{Method: "GET", Pattern: "/start"}, func(ex *web.Context, _ struct{}) (web.Reply, error) {
+		return inertia.Render(ex, pages, inertia.Page[ShowProps]{
+			Component: "Start/Show",
+			Props:     ShowProps{Greeting: "Welcome to {{APP_NAME}}"},
+		})
+	})
+	inertia.Route(r, pages, inertia.Target{Method: "POST", Pattern: "/start"}, func(ex *web.Context, in NoteForm) (web.Reply, error) {
+		inertia.Flash(ex, "notice", "Hello, "+strings.TrimSpace(in.Fields.Name)+".")?
+		return web.Redirect{To: "/start"}, nil
+	})
+}

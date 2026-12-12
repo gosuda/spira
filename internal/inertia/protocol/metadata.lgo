@@ -1,0 +1,162 @@
+package protocol
+
+import (
+	"bytes"
+	"strconv"
+	"time"
+)
+
+type deferredGroup struct {
+	name  string
+	props []string
+}
+
+type onceProp struct {
+	key      string
+	name     string
+	lifetime time.Duration
+}
+
+type scrollProp struct {
+	name   string
+	scroll Scroll
+	reset  bool
+}
+
+type metadata struct {
+	shared   []string
+	append   []string
+	prepend  []string
+	deep     []string
+	match    []string
+	deferred []deferredGroup
+	rescued  []string
+	scroll   []scrollProp
+	once     []onceProp
+}
+
+func (m *metadata) deferProp(name, group string) {
+	if group == "" {
+		group = "default"
+	}
+	for i := range m.deferred {
+		if m.deferred[i].name == group {
+			m.deferred[i].props = append(m.deferred[i].props, name)
+			return
+		}
+	}
+	m.deferred = append(m.deferred, deferredGroup{name: group, props: []string{name}})
+}
+
+func (m *metadata) merge(name string, rule Rule, v Visit) {
+	if rule.Merge == Replace && rule.Scroll == nil {
+		return
+	}
+	reset := v.Reset.selects(name)
+	if scroll := rule.Scroll; scroll != nil {
+		m.scroll = append(m.scroll, scrollProp{name: name, scroll: scroll, reset: reset})
+		if v.PrependScroll {
+			rule.Merge = Prepend
+		} else if v.appendScroll || rule.Merge == Replace {
+			rule.Merge = Append
+		}
+		if rule.At == "" {
+			rule.At = "data"
+		}
+	}
+	if reset {
+		return
+	}
+	path := name
+	if rule.At != "" {
+		path += "." + rule.At
+	}
+	switch rule.Merge {
+	case Append:
+		m.append = append(m.append, path)
+	case Prepend:
+		m.prepend = append(m.prepend, path)
+	case Deep:
+		m.deep = append(m.deep, path)
+	}
+	for _, key := range rule.MatchOn {
+		m.match = append(m.match, name+"."+key)
+	}
+}
+
+func stringArray(out *bytes.Buffer, key string, values []string) {
+	if len(values) != 0 {
+		member(out, key)
+		stringsJSON(out, values)
+	}
+}
+
+func (m *metadata) write(out *bytes.Buffer) {
+	stringArray(out, "sharedProps", m.shared)
+	stringArray(out, "mergeProps", m.append)
+	stringArray(out, "prependProps", m.prepend)
+	stringArray(out, "deepMergeProps", m.deep)
+	stringArray(out, "matchPropsOn", m.match)
+	if len(m.deferred) != 0 {
+		out.WriteString(`,"deferredProps":{`)
+		for _, g := range m.deferred {
+			member(out, g.name)
+			stringsJSON(out, g.props)
+		}
+		out.WriteByte('}')
+	}
+	stringArray(out, "rescuedProps", m.rescued)
+	if len(m.scroll) != 0 {
+		out.WriteString(`,"scrollProps":{`)
+		for _, p := range m.scroll {
+			p.write(out)
+		}
+		out.WriteByte('}')
+	}
+	if len(m.once) != 0 {
+		now := time.Now()
+		out.WriteString(`,"onceProps":{`)
+		for _, p := range m.once {
+			member(out, p.key)
+			out.WriteString(`{"prop":`)
+			quote(out, p.name)
+			out.WriteString(`,"expiresAt":`)
+			if p.lifetime == 0 {
+				out.WriteString("null")
+			} else {
+				out.Write(strconv.AppendInt(out.AvailableBuffer(), now.Add(p.lifetime).UnixMilli(), 10))
+			}
+			out.WriteByte('}')
+		}
+		out.WriteByte('}')
+	}
+}
+
+func (p scrollProp) write(out *bytes.Buffer) {
+	member(out, p.name)
+	out.WriteString(`{"pageName":`)
+	quote(out, p.scroll.PageName)
+	out.WriteString(`,"previousPage":`)
+	cursor(out, p.scroll.Previous)
+	out.WriteString(`,"nextPage":`)
+	cursor(out, p.scroll.Next)
+	out.WriteString(`,"currentPage":`)
+	cursor(out, p.scroll.Current)
+	out.WriteString(`,"reset":`)
+	out.Write(strconv.AppendBool(out.AvailableBuffer(), p.reset))
+	out.WriteByte('}')
+}
+
+func cursor(out *bytes.Buffer, value string?) {
+	if value == nil {
+		out.WriteString("null")
+		return
+	}
+	if len(value) != 0 && (len(value) == 1 || value[0] != '0') && value[0] != '+' {
+		if _, err := strconv.ParseUint(value, 10, 53); err == nil {
+			out.WriteString(value)
+			return
+		}
+	}
+	quote(out, value)
+}

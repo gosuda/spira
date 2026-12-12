@@ -1,0 +1,216 @@
+package inertiatest
+
+import (
+	"bytes"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"mime"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/html"
+)
+
+type Page struct {
+	Component        string                    `json:"component"`
+	Props            map[string]jsontext.Value `json:"props"`
+	URL              string                    `json:"url"`
+	Version          string                    `json:"version"`
+	SharedProps      []string                  `json:"sharedProps"`
+	MergeProps       []string                  `json:"mergeProps"`
+	PrependProps     []string                  `json:"prependProps"`
+	DeepMergeProps   []string                  `json:"deepMergeProps"`
+	MatchPropsOn     []string                  `json:"matchPropsOn"`
+	DeferredProps    map[string][]string       `json:"deferredProps"`
+	RescuedProps     []string                  `json:"rescuedProps"`
+	OnceProps        map[string]jsontext.Value `json:"onceProps"`
+	ScrollProps      map[string]jsontext.Value `json:"scrollProps"`
+	Flash            map[string]jsontext.Value `json:"flash"`
+	EncryptHistory   bool                      `json:"encryptHistory"`
+	ClearHistory     bool                      `json:"clearHistory"`
+	PreserveFragment bool                      `json:"preserveFragment"`
+}
+
+type Headers struct {
+	Version      string
+	Component    string
+	Only         []string
+	Except       []string
+	Reset        []string
+	ErrorBag     string
+	ExceptOnce   []string
+	Prefetch     bool
+	Precognition bool
+	ValidateOnly []string
+}
+
+type failer interface {
+	Helper()
+	Fatalf(format string, args ...any)
+}
+
+func Visit(method string, target string, h Headers) *http.Request {
+	req := httptest.NewRequest(method, target, nil)
+	req.Header.Set("X-Inertia", "true")
+	req.Header.Set("X-Requested-With", "XMLHttpRequest")
+	req.Header.Set("Accept", "text/html, application/xhtml+xml")
+	if h.Version != "" {
+		req.Header.Set("X-Inertia-Version", h.Version)
+	}
+	if h.Component != "" {
+		req.Header.Set("X-Inertia-Partial-Component", h.Component)
+	}
+	if len(h.Only) > 0 {
+		req.Header.Set("X-Inertia-Partial-Data", strings.Join(h.Only, ","))
+	}
+	if len(h.Except) > 0 {
+		req.Header.Set("X-Inertia-Partial-Except", strings.Join(h.Except, ","))
+	}
+	if len(h.Reset) > 0 {
+		req.Header.Set("X-Inertia-Reset", strings.Join(h.Reset, ","))
+	}
+	if h.ErrorBag != "" {
+		req.Header.Set("X-Inertia-Error-Bag", h.ErrorBag)
+	}
+	if len(h.ExceptOnce) > 0 {
+		req.Header.Set("X-Inertia-Except-Once-Props", strings.Join(h.ExceptOnce, ","))
+	}
+	if h.Prefetch {
+		req.Header.Set("Purpose", "prefetch")
+	}
+	if h.Precognition {
+		req.Header.Set("Precognition", "true")
+	}
+	if len(h.ValidateOnly) > 0 {
+		req.Header.Set("Precognition-Validate-Only", strings.Join(h.ValidateOnly, ","))
+	}
+	return req
+}
+
+func Read(t *testing.T, rec *httptest.ResponseRecorder) Page {
+	t.Helper()
+	return readPage(t, rec)
+}
+
+func Prop[T any](t *testing.T, p Page, name string) T {
+	t.Helper()
+	return decodeProp[T](t, p, name)
+}
+
+func readPage(f failer, rec *httptest.ResponseRecorder) Page {
+	f.Helper()
+	if !hasVaryToken(rec.Header(), "X-Inertia") {
+		f.Fatalf("inertiatest: Vary header lacks X-Inertia")
+		return Page{}
+	}
+	mediaType, _, err := mime.ParseMediaType(rec.Header().Get("Content-Type"))
+	if err != nil {
+		f.Fatalf("inertiatest: invalid Content-Type %q: %v", rec.Header().Get("Content-Type"), err)
+		return Page{}
+	}
+	switch mediaType {
+	case "application/json":
+		if rec.Header().Get("X-Inertia") != "true" {
+			f.Fatalf("inertiatest: JSON visit reply lacks X-Inertia: true")
+			return Page{}
+		}
+		return unmarshalPage(f, rec.Body.Bytes())
+	case "text/html":
+		wire := html.NewTokenizer(bytes.NewReader(rec.Body.Bytes()))
+		id := pageScriptID(wire)
+		if id == "" || wire.Next() != html.TextToken {
+			f.Fatalf("inertiatest: first visit lacks script[data-page][type=\"application/json\"]")
+			return Page{}
+		}
+		raw := wire.Raw()
+		if bytes.IndexByte(raw, '<') >= 0 {
+			f.Fatalf("inertiatest: page script contains literal '<'")
+			return Page{}
+		}
+		page := unmarshalPage(f, raw)
+		if !hasMountElement(wire, id) {
+			f.Fatalf("inertiatest: first visit lacks mount element for %q after page script", id)
+			return Page{}
+		}
+		return page
+	default:
+		f.Fatalf("inertiatest: unexpected Content-Type %q", mediaType)
+		return Page{}
+	}
+}
+
+func unmarshalPage(f failer, raw []byte) Page {
+	f.Helper()
+	var page Page
+	if err := json.Unmarshal(raw, &page); err != nil {
+		f.Fatalf("inertiatest: decode page JSON: %v", err)
+		return Page{}
+	}
+	return page
+}
+
+func decodeProp[T any](f failer, p Page, name string) T {
+	f.Helper()
+	var zero T
+	raw, ok := p.Props[name]
+	if !ok {
+		f.Fatalf("inertiatest: prop %q not found", name)
+		return zero
+	}
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		f.Fatalf("inertiatest: decode prop %q: %v", name, err)
+		return zero
+	}
+	return out
+}
+
+func hasVaryToken(h http.Header, want string) bool {
+	for _, line := range h.Values("Vary") {
+		for token := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pageScriptID(wire *html.Tokenizer) string {
+	for kind := wire.Next(); kind != html.ErrorToken; kind = wire.Next() {
+		if kind != html.StartTagToken {
+			continue
+		}
+		tag := wire.Token()
+		if tag.Data != "script" || !strings.EqualFold(attrValue(tag.Attr, "type"), "application/json") {
+			continue
+		}
+		if id := attrValue(tag.Attr, "data-page"); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func hasMountElement(wire *html.Tokenizer, id string) bool {
+	for kind := wire.Next(); kind != html.ErrorToken; kind = wire.Next() {
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		if attrValue(wire.Token().Attr, "id") == id {
+			return true
+		}
+	}
+	return false
+}
+
+func attrValue(attrs []html.Attribute, name string) string {
+	for _, attr := range attrs {
+		if attr.Key == name {
+			return attr.Val
+		}
+	}
+	return ""
+}

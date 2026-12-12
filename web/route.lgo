@@ -49,7 +49,6 @@ func RouteSchema[In any]() schema.Schema {
 	if !ok {
 		return found
 	}
-	var val In
 	const for _, f := range comptime.Fields[In]() {
 		tags := FieldTags{
 			Name:   f.Name,
@@ -73,7 +72,8 @@ func RouteSchema[In any]() schema.Schema {
 			}
 		}
 		if !present && key != "" {
-			found, ok := schema.FieldOf[f.Type](any(&val.[f]))
+			var field f.Type
+			found, ok := schema.FieldOf[f.Type](any(&field))
 			if ok {
 				obj.Fields = append(obj.Fields, schema.Field{Name: f.Name, Wire: key, Source: source, Schema: &schema.Node{Value: found}})
 			}

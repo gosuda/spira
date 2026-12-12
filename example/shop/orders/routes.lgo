@@ -104,16 +104,11 @@ func (f *Feature) cancel(wctx *web.Context) (web.Reply, error) {
 	if err != nil {
 		return nil, ErrUnknownOrder.Err()
 	}
-	if err := cancelOrder(call, f.DB, store.OrderID(n), store.UserID(uid)); err != nil {
-		if _, stale := errors.AsType[*orm.StaleError](err); stale {
-			return nil, ErrStaleOrder.Err()
-		}
-		return nil, fmt.Errorf("orders: cancel order: %w", err)
-	}
+	Cancel(call, f.DB, store.OrderID(n), store.UserID(uid))?
 	return web.Fragment{Body: OrderStatus(n, "cancelled")}, nil
 }
 
-func cancelOrder(ctx context.Context, pool *db.Pool, id store.OrderID, user store.UserID) error {
+func Cancel(ctx context.Context, pool *db.Pool, id store.OrderID, user store.UserID) error {
 	snapshot := orm.InSQLiteImmediateSession(ctx, pool, func(s *orm.Session) (store.Order, error) {
 		return loadOpenOrder(ctx, s, id, user)
 	})?
@@ -121,7 +116,13 @@ func cancelOrder(ctx context.Context, pool *db.Pool, id store.OrderID, user stor
 	_, err := orm.InSQLiteImmediateSession(ctx, pool, func(s *orm.Session) (struct{}, error) {
 		return struct{}{}, cancelOwnedOrder(ctx, s, snapshot)
 	})
-	return err
+	if _, stale := errors.AsType[*orm.StaleError](err); stale {
+		return ErrStaleOrder.Err()
+	}
+	if err != nil {
+		return fmt.Errorf("orders: cancel order: %w", err)
+	}
+	return nil
 }
 
 func loadOpenOrder(ctx context.Context, s *orm.Session, id store.OrderID, user store.UserID) (store.Order, error) {

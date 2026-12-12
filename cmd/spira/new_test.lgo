@@ -71,6 +71,24 @@ func checkEngineApp(t *testing.T, c newEngineCase) {
 	assertContains(t, dir, "features/account/store.lgo", "ErrAccountFailed.Wrap")
 	assertContains(t, dir, "features/home/views.lgo", "features/home/islands/greet.svelte")
 	assertContains(t, dir, "frontend/src/entry.ts", "../../features/**/islands/*.{svelte,react.tsx,solid.tsx}")
+	assertContains(t, dir, "main.lgo", "manifest.Version()")
+	assertContains(t, dir, "main.lgo", "manifest.Tags(\"src/inertia.ts\")")
+	assertContains(t, dir, "main.lgo", "ErrorPage: \"Start/Error\"")
+	assertContains(t, dir, "main.lgo", "start.Mount(r, pages)")
+	assertContains(t, dir, "features/start/start.lgo", "inertia.Route")
+	assertContains(t, dir, "features/start/start.lgo", "\"Start/Show\"")
+	assertContains(t, dir, "features/start/start.lgo", "inertia.Flash")
+	assertContains(t, dir, "features/start/start_test.lgo", "TestStartPageGoesBackWithErrors")
+	assertContains(t, dir, "features/start/pages/Show.svelte", "useForm")
+	assertContains(t, dir, "features/start/pages/Show.svelte", "form.errors")
+	assertContains(t, dir, "features/start/pages/Show.svelte", "page.flash")
+	assertContains(t, dir, "frontend/src/inertia.ts", "../../features/**/pages/**/*.svelte")
+	assertContains(t, dir, "frontend/src/inertia.ts", "includeCSS: false")
+	assertContains(t, dir, "frontend/vite.config.ts", "./src/inertia.ts")
+	assertContains(t, dir, "frontend/package.json", "\"@inertiajs/core\": \"3.11.0\"")
+	assertContains(t, dir, "frontend/package.json", "\"@inertiajs/svelte\": \"3.11.0\"")
+	assertContains(t, dir, "frontend/package.json", "\"svelte\": \"5.60.2\"")
+	assertContains(t, dir, "frontend/package.json", "\"vite\": \"8.4.2\"")
 	if c.enginesFile {
 		assertContains(t, dir, "db/check_engines_test.lgo", c.dsnEnv)
 		assertContains(t, dir, "db/check_test.lgo", "TestMigrationsLoad")
@@ -187,11 +205,17 @@ func expectedFiles(engine string) []string {
 		"features/account/views.lgo",
 		"features/account/store.lgo",
 		"features/account/createuser.lgo",
+		"features/start/start.lgo",
+		"features/start/start_test.lgo",
+		"features/start/pages/Show.svelte",
+		"features/start/pages/Error.svelte",
 		"frontend/package.json",
 		"frontend/vite.config.ts",
 		"frontend/tsconfig.json",
 		"frontend/biome.json",
 		"frontend/src/entry.ts",
+		"frontend/src/inertia.ts",
+		"frontend/src/inertia.css",
 		"frontend/src/island.ts",
 		"frontend/src/slots.ts",
 		"frontend/src/adapters/react.ts",

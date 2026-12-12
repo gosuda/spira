@@ -1,6 +1,6 @@
 # frontend
 
-The `frontend` workspace builds the browser code for islands, slots and htmx. The server does not run React, Svelte or Solid.
+The `frontend` workspace builds the browser code for islands, slots, htmx and Inertia. The server does not run React, Svelte or Solid.
 
 ## Interface
 
@@ -10,8 +10,9 @@ File layout:
 - `vite.config.ts`, `vitest.config.ts`
 - `src/entry.ts`, `src/island.ts`, `src/live.ts`, `src/slots.ts`
 - `src/adapters/react.ts`, `src/adapters/svelte.ts`, `src/adapters/solid.ts`, `src/adapters/wasm.ts`
-- `test/island.test.ts`, `test/island-glob.test.ts`, `test/island-move.test.ts`, `test/island-dispose.test.ts`, `test/live.test.ts`, `test/wasm.test.ts`, `test/wasm-retry.test.ts`, `test/wasm-runtime.test.ts`, `test/entry.test.ts`, `test/corpus.test.ts`, `test/production-build.test.ts`, `test/dom-stubs.ts`
-- `test/fixtures/`, including `Counter.react.tsx`, `Counter.svelte`, `Counter.solid.tsx`, and `wasm/ticker/main.lgo` with `wasm/ticker/go.mod`
+- `src/inertia.ts`, `src/inertia.css`
+- `test/island.test.ts`, `test/island-glob.test.ts`, `test/island-move.test.ts`, `test/island-dispose.test.ts`, `test/live.test.ts`, `test/wasm.test.ts`, `test/wasm-retry.test.ts`, `test/wasm-runtime.test.ts`, `test/entry.test.ts`, `test/corpus.test.ts`, `test/production-build.test.ts`, `test/dom-stubs.ts`, `test/inertia-entry.test.ts`, `test/inertia-corpus.test.ts`
+- `test/fixtures/`, including `Counter.react.tsx`, `Counter.svelte`, `Counter.solid.tsx`, `pages/Probe.svelte`, and `wasm/ticker/main.lgo` with `wasm/ticker/go.mod`
 
 Scripts in `package.json`:
 
@@ -55,7 +56,7 @@ export function installLiveUpdates(): void
 - `dev` MUST run `vite`.
 - The Vite build MUST write a manifest.
 - The Vite build MUST write files to `dist`.
-- The Vite build MUST use `src/entry.ts` as its one input.
+- The Vite build MUST use `src/entry.ts` and `src/inertia.ts` as its inputs.
 - The dev server MUST allow `SPIRA_ORIGIN` when that value is set.
 - The dev server MUST allow `http://localhost:8080` when `SPIRA_ORIGIN` is unset.
 - The Svelte plugin MUST apply only to `*.svelte`.
@@ -100,6 +101,20 @@ export function installLiveUpdates(): void
 - `installSlotMover` MUST move a template that is already in the tree.
 - `installSlotMover` MUST move a template that is added after that call.
 
+### Inertia
+
+- The Inertia entry MUST call `createInertiaApp` from `@inertiajs/svelte`.
+- The adapter MUST read the first page from the only `<script data-page="ID" type="application/json">` element.
+- The adapter MUST mount in the element whose id matches `ID`. The default id is `app`.
+- If the script is missing, has an empty id or appears more than once, the adapter MUST stop before mounting.
+- The page glob MUST be `../../example/**/pages/**/*.svelte`.
+- A component name MUST have the form `<Feature>/<Name>`.
+- The entry MUST capitalize the first character of the feature directory to obtain `<Feature>`.
+- The entry MUST use the path below `pages/` without the `.svelte` extension to obtain `<Name>`.
+- The entry MUST set `progress.includeCSS` to false.
+- The production build MUST list the progress stylesheet in the manifest entry for `src/inertia.ts`.
+- The production build MUST NOT include test page components.
+
 ## Proof
 
 - `test/island.test.ts` mounts a React, Svelte and Solid fixture through `spira-island` and checks that a click changes the text.
@@ -113,6 +128,9 @@ export function installLiveUpdates(): void
 - `test/wasm-runtime.test.ts` proves the real toolchain runtime mounts the built ticker module through `spira-island` and writes the props value into its host.
 - `test/entry.test.ts` proves `spira-island` is defined and the `sse` extension is registered after `entry.ts` loads.
 - `test/corpus.test.ts` checks the slot and island lines of `wire/corpus.jsonl` against the client.
+- `test/inertia-entry.test.ts` mounts a page from the first-visit document and checks its prop.
+- That file also tests progress without an injected stylesheet and checks the two production manifest entries.
+- `test/inertia-corpus.test.ts` checks the responses in `wire/inertia.jsonl` with the official Inertia client.
 
 ## Not in scope
 

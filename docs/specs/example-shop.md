@@ -29,6 +29,14 @@ example/shop/orders/
     POST /orders
     POST /orders/{id}/cancel
 
+example/shop/history/
+    GET /history
+    GET /history/{id}
+    POST /history/{id}/cancel
+    POST /history/{id}/note
+    GET /history/catalog
+    pages/Index.svelte, pages/Show.svelte, pages/Error.svelte
+
 example/shop/account/
     GET /account
     POST /account/login
@@ -48,6 +56,7 @@ func FS() fs.FS
 ```
 
 ## Requirements
+
 
 ### Application
 
@@ -99,7 +108,36 @@ func FS() fs.FS
 - `POST /orders/{id}/cancel` MUST load the order with `orm.Get`.
 - When `Flush` returns `*orm.StaleError`, cancel MUST answer 409 with the `orders.stale_order` fault.
 - Two parallel cancels of one order MUST yield one 200 and one 409.
-- The 409 response MUST use content type `application/problem+json`.
+- Each 409 response from the orders feature MUST use content type `application/problem+json`.
+- Each 404 response from the orders feature MUST use content type `application/problem+json`.
+
+### History
+
+- The shop navigation MUST link to `/history` without an htmx request.
+- The history routes MUST require authentication and reject cross-origin writes.
+- Each shopper MUST see and change only their own orders.
+- The first visit MUST load `src/inertia.ts` instead of `src/entry.ts`.
+- History pages MUST use the asset manifest version.
+- Each page MUST share `user` and `cartCount` as lazy props.
+- The cart count MUST equal the sum of the shopper's cart quantities.
+- `GET /history` MUST render `History/Index` with `orders` and `filters`.
+- The status filter MUST accept `open`, `cancelled` or no selection.
+- The list MUST show at most ten orders per page in descending order of ID.
+- The cursor MUST identify the first order on the next page.
+- Infinite scroll MUST append `orders.data`.
+- The page MUST defer totals for all orders that match the filter.
+- `GET /history/{id}` MUST render `History/Show` with the items and their prices at purchase.
+- The page MUST return `receipt` only on a partial request for it.
+- `POST /history/{id}/cancel` MUST use the cancellation rule of the orders feature.
+- After cancellation, the shop MUST flash `notice` once and redirect with 303 to `/history/{id}`.
+- A repeated cancellation MUST show `History/Error` with status 409 and `orders.already_cancelled`.
+- A missing, malformed or unowned order MUST show `History/Error` with status 404 and `orders.unknown_order`.
+- `POST /history/{id}/note` MUST accept a JSON note of 3 to 500 characters after trimming whitespace.
+- When the note field loses focus, the form MUST request validation without a write.
+- An invalid submission MUST return the field error to the form and preserve the input.
+- A valid submission MUST save the note and redirect with 303 to the order.
+- A visit to `/history/catalog` MUST use an Inertia location response for `/catalog`.
+- The Catalog link MUST use a plain anchor.
 
 ### Account
 
@@ -148,9 +186,9 @@ func FS() fs.FS
 ### Schema
 
 - `FS` MUST return the embedded migration directory.
-- `Load` of that directory MUST return six steps, in this order: `0001_create_products`, `0002_create_users`, `0003_create_sessions`, `0004_create_cart_items`, `0005_create_orders` and `0006_create_order_lines`.
+- `Load` MUST return these steps in order: `0001_create_products`, `0002_create_users`, `0003_create_sessions`, `0004_create_cart_items`, `0005_create_orders`, `0006_create_order_lines`, `0007_add_order_note`.
 - Each step MUST have non-empty up text and non-empty down text.
-- Each down script MUST drop the table that its up script creates.
+- Each down script MUST reverse the schema change of its up script.
 - The up scripts MUST match the text below.
 
 ```sql
@@ -200,6 +238,7 @@ CREATE TABLE order_lines (
     quantity   INTEGER NOT NULL CHECK (quantity > 0),
     unit_price INTEGER NOT NULL CHECK (unit_price >= 0)
 );
+ALTER TABLE orders ADD COLUMN note TEXT NOT NULL DEFAULT '';
 ```
 
 - `sessions.user_id` MUST reference `users.id`.
@@ -272,15 +311,34 @@ FROM products
 WHERE stock > 0 AND id <> ?
 ORDER BY created_at DESC, id DESC
 LIMIT 3;
+-- name: ListOrderHistory :many
+SELECT id, status, total, created_at
+FROM orders
+WHERE user_id = ? AND status LIKE ? AND id <= ?
+ORDER BY id DESC
+LIMIT ?;
 
+-- name: OrderTotals :one
+SELECT COUNT(*) AS count, CAST(COALESCE(SUM(total), 0) AS INTEGER) AS amount
+FROM orders
+WHERE user_id = ? AND status LIKE ?;
+
+-- name: ShopperCartQuantity :one
+SELECT CAST(COALESCE(SUM(quantity), 0) AS INTEGER) AS quantity
+FROM cart_items
+WHERE owner_kind = 'user' AND owner_key = ?;
+
+-- name: SaveOrderNote :execrows
+UPDATE orders SET note = ?, version = version + 1
+WHERE id = ? AND user_id = ?;
 -- name: ListOrdersForUser :many
-SELECT id, user_id, status, total, version, created_at
+SELECT id, user_id, status, total, version, created_at, note
 FROM orders
 WHERE user_id = ?
 ORDER BY id DESC;
 
 -- name: GetOrder :one
-SELECT id, user_id, status, total, version, created_at
+SELECT id, user_id, status, total, version, created_at, note
 FROM orders
 WHERE id = ?;
 
@@ -324,7 +382,7 @@ ORDER BY id;
 
 ## Proof
 
-- `TestLoadReturnsStepsInOrder` proves the six step names, their order and that both sides are non-empty.
+- `TestLoadReturnsStepsInOrder` proves the seven step names, their order and that both sides are non-empty.
 - `TestApplyAppliesAndReapplies` proves that a second `Apply` leaves the table set unchanged.
 - `TestCheckReversiblePasses` proves that each down script restores the schema. The oracle is `migrate.CheckReversible`.
 - `TestQueryStatementsPrepare` proves that each annotated query prepares after `Apply`. The oracle is `database/sql` `PrepareContext` on the same SQLite file.
@@ -332,6 +390,13 @@ ORDER BY id;
 - `TestCheckConstraintsReject` proves that cart quantity 0 is rejected and that order status `lost` is rejected.
 - The plan names end-to-end tests through `httptest` and an in-memory database for the routes above.
 - The plan also names `store.PrepareAll` for the generated package.
+- `TestAssembledShopRoutes` checks the history link, the session guard and the first visit.
+- `TestHistoryScrollAndDeferredTotalsStayWithTheShopper` checks the order pages, totals and cart count.
+- `TestHistoryShowsSalePricesAndLoadsTheReceiptOnlyOnRequest` checks prices and the optional receipt.
+- `TestHistoryConcealsOtherShoppersOrders` checks the same fault for missing and unowned orders.
+- `TestHistoryNoteValidationNeverSavesUntilSubmit` checks validation, field errors and note storage.
+- `TestHistoryCancelFlashesOnceThenReturnsConflict` checks the redirect, notice and repeat cancellation.
+- `TestHistoryCatalogLeavesInertia` checks the location response.
 
 ## Not in scope
 
