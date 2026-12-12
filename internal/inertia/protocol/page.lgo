@@ -1,0 +1,232 @@
+package protocol
+
+import (
+	"bytes"
+	"comptime"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+)
+
+type When uint8
+
+const (
+	Regular When = iota
+	Always
+	Optional
+	Deferred
+)
+
+type Merge uint8
+
+const (
+	Replace Merge = iota
+	Append
+	Prepend
+	Deep
+)
+
+type Once struct {
+	Key   string
+	For   time.Duration
+	Fresh bool
+}
+
+type Scroll struct {
+	PageName string = "page"
+	Previous string?
+	Next     string?
+	Current  string?
+}
+
+type Rule struct {
+	When    When
+	Group   string
+	Merge   Merge
+	At      string
+	MatchOn []string
+	Once    Once?
+	Scroll  Scroll?
+	Rescue  bool
+}
+
+type Prop interface {
+	Rule() Rule
+	Encode(context.Context, *bytes.Buffer) error
+}
+
+type Shell struct {
+	ID      string
+	Version string
+	Status  int
+	Encrypt bool
+	Layout  func(*web.Context, string, view.Node) view.Node
+}
+
+type Doc struct {
+	state     *requestState
+	ctx       context.Context
+	component string
+	partial   bool
+	out       bytes.Buffer
+	names     []string
+	errors    bool
+	meta      metadata
+}
+
+func Open(ex *web.Context, component string) (*Doc, error) {
+	s := web.Get(ex, routeKey)
+	if s == nil {
+		return &Doc{state: &requestState{}}, ErrOutsideRoute.Err()
+	}
+	if component == "" {
+		return &Doc{state: s.requestState}, ErrEncode.Wrap(errors.New("inertia: empty component"))
+	}
+	d := &Doc{state: s.requestState, ctx: ex.Ctx(), component: component, partial: s.visit.Inertia && s.visit.Component == component}
+	d.out.Grow(256)
+	d.out.WriteString(`{"component":`)
+	quote(&d.out, component)
+	d.out.WriteString(`,"props":{`)
+	return d, nil
+}
+
+func AddPage[F any](doc *Doc, tag string, value F) error {
+	name, _, _ := strings.Cut(tag, ",")
+	if name == "-" {
+		return nil
+	}
+	const switch F {
+	case Prop:
+		return doc.write(name, value.Rule(), value.Encode)
+	}
+	return doc.write(name, Rule{}, func(ctx context.Context, out *bytes.Buffer) error {
+		return Encode(out, value)
+	})
+}
+
+func AddSharedProps[S any](doc *Doc, shared *S) error {
+	const for _, f := range comptime.Fields[S]() {
+		const if f.Tag.Get("json") == "" || (f.Tag.Get("json") >= "," && f.Tag.Get("json") < "-") {
+			comptime.Error("inertia: shared props need json names")
+		}
+		AddShared[f.Type](doc, f.Tag.Get("json"), shared.[f])?
+	}
+	return nil
+}
+
+func AddShared[F any](doc *Doc, tag string, value F) error {
+	name, _, _ := strings.Cut(tag, ",")
+	if name == "-" || slices.Contains(doc.names, name) {
+		return nil
+	}
+	doc.meta.shared = append(doc.meta.shared, name)
+	return AddPage(doc, name, value)
+}
+
+func (d *Doc) write(name string, rule Rule, encode func(context.Context, *bytes.Buffer) error) error {
+	if name == "" || slices.Contains(d.names, name) {
+		return ErrEncode.Wrap(fmt.Errorf("inertia: invalid or duplicate prop %q", name))
+	}
+	d.names = append(d.names, name)
+	selected := d.selectProp(name, rule)?
+	if !selected {
+		return nil
+	}
+	start := d.out.Len()
+	member(&d.out, name)
+	if err := encode(d.ctx, &d.out); err != nil {
+		d.out.Truncate(start)
+		if rule.When != Deferred || !rule.Rescue || errors.Is(err, ErrEncode) {
+			return fmt.Errorf("inertia: prop %s: %w", name, err)
+		}
+		slog.Warn("inertia: deferred prop failed", "prop", name, "error", err)
+		d.meta.rescued = append(d.meta.rescued, name)
+		return nil
+	}
+	d.errors = d.errors || name == "errors"
+	d.meta.merge(name, rule, d.state.visit)
+	return nil
+}
+
+func (d *Doc) selectProp(name string, rule Rule) (bool, error) {
+	v := d.state.visit
+	if d.partial && rule.When != Always {
+		if v.Only != "" && !v.Only.selects(name) || v.Except.selects(name) {
+			return false, nil
+		}
+	}
+	if !d.partial && rule.When == Optional {
+		return false, nil
+	}
+	deferred := !d.partial && rule.When == Deferred
+	if deferred {
+		d.meta.deferProp(name, rule.Group)
+	}
+	if once := rule.Once; once != nil {
+		key := d.meta.addOnce(name, once)?
+		if !d.partial && !once.Fresh && rule.When != Always && v.ExceptOnce.Contains(key) {
+			return false, nil
+		}
+	}
+	return !deferred, nil
+}
+
+func (m *metadata) addOnce(name string, once Once) (string, error) {
+	key := once.Key
+	if key == "" {
+		key = name
+	}
+	for _, p := range m.once {
+		if p.key == key {
+			return "", ErrEncode.Wrap(fmt.Errorf("inertia: duplicate once key %q", key))
+		}
+	}
+	m.once = append(m.once, onceProp{key: key, name: name, lifetime: once.For})
+	return key, nil
+}
+
+func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
+	s := d.state
+	s.load(ex)
+	out := &d.out
+	if !d.errors {
+		s.pending.writeErrors(out, s.visit.ErrorBag)
+	}
+	out.WriteString(`},"url":`)
+	quote(out, ex.Request.URL.RequestURI())
+	out.WriteString(`,"version":`)
+	quote(out, shell.Version)
+	d.meta.write(out)
+	if shell.Encrypt {
+		out.WriteString(`,"encryptHistory":true`)
+	}
+	s.pending.writeExtras(out)
+	out.WriteByte('}')
+	if shell.Status == 0 {
+		shell.Status = http.StatusOK
+	}
+	if s.visit.Inertia {
+		s.rendered = true
+		ex.ResponseHeader().Set("X-Inertia", "true")
+		return web.Raw{ContentType: "application/json", Status: shell.Status, Bytes: out.Bytes()}, nil
+	}
+	mount := view.Group{Nodes: []view.Node{
+		view.Script(view.Attr("data-page", shell.ID), view.Attr("type", "application/json"), view.Trust(out.String())),
+		view.Div(view.Attr("id", shell.ID)),
+	}}
+	var html bytes.Buffer
+	html.Grow(out.Len() + 128)
+	if err := view.Render(d.ctx, &html, shell.Layout(ex, d.component, mount)); err != nil {
+		return nil, ErrEncode.Wrap(fmt.Errorf("inertia: render layout: %w", err))
+	}
+	s.rendered = true
+	return web.Raw{ContentType: "text/html; charset=utf-8", Status: shell.Status, Bytes: html.Bytes()}, nil
+}

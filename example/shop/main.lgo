@@ -27,6 +27,7 @@ import (
 	"github.com/gosuda/spira/example/shop/assist"
 	"github.com/gosuda/spira/example/shop/cart"
 	"github.com/gosuda/spira/example/shop/catalog"
+	"github.com/gosuda/spira/example/shop/history"
 	"github.com/gosuda/spira/example/shop/layout"
 	"github.com/gosuda/spira/example/shop/orders"
 	"github.com/gosuda/spira/example/shop/stock"
@@ -203,16 +204,15 @@ func buildRouter(ctx context.Context, p shopParts) (*web.Router, *job.Scheduler,
 	router.Use(meter.HTTP(reg))
 	sessions := &auth.Sessions{Store: auth.NewMemoryStore()}
 	router.Use(auth.Authenticate(sessions.Authenticator(), verifyServiceToken(p.serviceToken)))
-	catalogFeature := &catalog.Feature{DB: p.pool, Assets: p.assets}
-	catalogFeature.Register(router)
-	cartFeature := &cart.Feature{DB: p.pool}
-	cartFeature.Register(router)
-	ordersFeature := &orders.Feature{DB: p.pool}
-	ordersFeature.Register(router)
-	accountFeature := &account.Feature{DB: p.pool, Sessions: sessions}
-	accountFeature.Register(router)
-	stockEvents := bus.NewTopic[live.Event](64)
+	(&catalog.Feature{DB: p.pool, Assets: p.assets}).Register(router)
+	(&cart.Feature{DB: p.pool}).Register(router)
+	(&orders.Feature{DB: p.pool}).Register(router)
+	(&account.Feature{DB: p.pool, Sessions: sessions}).Register(router)
 	scheduler := &job.Scheduler{}
+	if err := history.Mount(router, p.pool, p.assets); err != nil {
+		return router, scheduler, fmt.Errorf("shop: mount history: %w", err)
+	}
+	stockEvents := bus.NewTopic[live.Event](64)
 	const stockInterval = time.Second
 	pool := p.pool
 	scheduler.Every("stock", stockInterval, func(ctx context.Context) error {
@@ -229,8 +229,7 @@ func buildRouter(ctx context.Context, p shopParts) (*web.Router, *job.Scheduler,
 		}
 		return nil
 	})
-	stockFeature := &stock.Feature{Topic: stockEvents}
-	stockFeature.Register(router)
+	(&stock.Feature{Topic: stockEvents}).Register(router)
 	if err := mountAssist(ctx, router, p); err != nil {
 		return router, scheduler, err
 	}

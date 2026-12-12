@@ -1,0 +1,189 @@
+package inertia
+
+import (
+	"bytes"
+	"comptime"
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/internal/inertia/protocol"
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+)
+
+type App[S any] struct {
+	Version        string
+	ID             string = "app"
+	Layout         func(ex *web.Context, component string, mount view.Node) view.Node
+	Share          func(ex *web.Context) (S, error)
+	ErrorPage      string
+	EncryptHistory bool
+}
+
+type Page[P any] struct {
+	Component      string
+	Props          P
+	Status         int
+	EncryptHistory bool?
+}
+
+type When = protocol.When
+
+const (
+	Regular  = protocol.Regular
+	Always   = protocol.Always
+	Optional = protocol.Optional
+	Deferred = protocol.Deferred
+)
+
+type Merge = protocol.Merge
+
+const (
+	Replace = protocol.Replace
+	Append  = protocol.Append
+	Prepend = protocol.Prepend
+	Deep    = protocol.Deep
+)
+
+type Once = protocol.Once
+type Scroll = protocol.Scroll
+
+type Lazy[T any] struct {
+	Load    func(ctx context.Context) (T, error)
+	When    When
+	Group   string
+	Merge   Merge
+	At      string
+	MatchOn []string
+	Once    Once?
+	Scroll  Scroll?
+	Rescue  bool
+}
+
+func (p Lazy[T]) Rule() protocol.Rule {
+	return protocol.Rule{..p}
+}
+
+func (p Lazy[T]) Encode(ctx context.Context, out *bytes.Buffer) error {
+	if p.Load == nil {
+		return ErrEncode.Wrap(errors.New("inertia: Lazy.Load is nil"))
+	}
+	value := p.Load(ctx)?
+	return protocol.Encode(out, value)
+}
+
+type Value[T any] struct {
+	Value   T
+	Always  bool
+	Merge   Merge
+	At      string
+	MatchOn []string
+	Once    Once?
+	Scroll  Scroll?
+}
+
+func (p Value[T]) Rule() protocol.Rule {
+	rule := protocol.Rule{..p}
+	if p.Always {
+		rule.When = Always
+	}
+	return rule
+}
+
+func (p Value[T]) Encode(ctx context.Context, out *bytes.Buffer) error {
+	return protocol.Encode(out, p.Value)
+}
+
+type Failure struct {
+	Status  int32  `json:"status"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func Render[S, P any](ex *web.Context, app *App[S], page Page[P]) (web.Reply, error) {
+	doc := protocol.Open(ex, page.Component)?
+	const for _, f := range comptime.Fields[P]() {
+		const if f.Tag.Get("json") == "" || (f.Tag.Get("json") >= "," && f.Tag.Get("json") < "-") {
+			comptime.Error("inertia: page props need json names")
+		}
+		protocol.AddPage[f.Type](doc, f.Tag.Get("json"), page.Props.[f])?
+	}
+	if app.Share != nil {
+		shared, err := app.Share(ex)
+		if err != nil {
+			return nil, fmt.Errorf("inertia: share: %w", err)
+		}
+		protocol.AddSharedProps[S](doc, &shared)?
+	}
+	return protocol.Close(ex, doc, protocol.Shell{
+		ID: app.ID, Version: app.Version, Status: page.Status,
+		Encrypt: page.EncryptHistory ?? app.EncryptHistory, Layout: app.Layout,
+	})
+}
+
+type Target struct {
+	Method  string
+	Pattern string
+}
+
+func Route[S, In any](r *web.Router, app *App[S], target Target, h func(ex *web.Context, in In) (web.Reply, error)) {
+	const if !comptime.IsStruct[In]() {
+		comptime.Error("inertia: route input must be a struct")
+	}
+	protocol.Validate(app.ID, app.Layout != nil, h != nil)
+	route := protocol.Route{Version: app.Version}
+	route.Check = func(ex *web.Context) error {
+		_, err := web.Bind[In](ex)
+		return err
+	}
+	route.Run = func(ex *web.Context) (web.Reply, error) {
+		in := web.Bind[In](ex)?
+		return h(ex, in)
+	}
+	if app.ErrorPage != "" {
+		route.Fail = func(ex *web.Context, status int, public fault.View) (web.Reply, error) {
+			page := Page[struct { Error Failure `json:"error"` }]{Component: app.ErrorPage, Status: status}
+			page.Props.Error = Failure{Status: int32(status), Code: string(public.Code), Message: public.Message}
+			return Render[S, struct { Error Failure `json:"error"` }](ex, app, page)
+		}
+	}
+	r.MountRoute(target.Method, target.Pattern, web.RouteSchema[In](), func(ex *web.Context) (web.Reply, error) {
+		return protocol.Serve(ex, route)
+	})
+}
+
+func Handle[S any](r *web.Router, app *App[S], target Target, h web.Handler) {
+	const if !comptime.IsStruct[S]() {
+		comptime.Error("inertia: shared props must be a struct")
+	}
+	protocol.Validate(app.ID, app.Layout != nil, h != nil)
+	route := protocol.Route{Version: app.Version, Run: h}
+	if app.ErrorPage != "" {
+		route.Fail = func(ex *web.Context, status int, public fault.View) (web.Reply, error) {
+			page := Page[struct { Error Failure `json:"error"` }]{Component: app.ErrorPage, Status: status}
+			page.Props.Error = Failure{Status: int32(status), Code: string(public.Code), Message: public.Message}
+			return Render[S, struct { Error Failure `json:"error"` }](ex, app, page)
+		}
+	}
+	r.MountRoute(target.Method, target.Pattern, nil, func(ex *web.Context) (web.Reply, error) {
+		return protocol.Serve(ex, route)
+	})
+}
+
+func Location(ex *web.Context, to string) web.Reply {
+	return protocol.MarkLocation(ex, to)
+}
+
+func Flash[V any](ex *web.Context, key string, value V) error {
+	return protocol.AddFlash(ex, key, value)
+}
+
+func ClearHistory(ex *web.Context) {
+	protocol.SetFlag(ex, protocol.ClearHistory)
+}
+
+func PreserveFragment(ex *web.Context) {
+	protocol.SetFlag(ex, protocol.PreserveFragment)
+}

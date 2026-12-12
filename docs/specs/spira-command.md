@@ -34,10 +34,13 @@ The subcommand `spira new` writes a minimal application into `<dir>` from files 
 - `spira new` MUST write `db/queries/users.sql` and `db/queries/sessions.sql`.
 - `spira new` MUST write `main.lgo` with ordinary statements, an application struct and `app.Run`.
 - `spira new` MUST write a `features/home/` folder with a page, a form and one Svelte island.
+- `spira new` MUST write a `features/start/` folder with one Inertia page and one form.
 - `spira new` MUST write a `features/account/` folder with login, logout, a protected page and a session store built on `auth` primitives.
 - `spira new` MUST write `features/account/faults.lgo` with one internal fault.
 - `spira new` MUST write a test that runs `migrate.CheckReversible` and `store.PrepareAll`.
-- `spira new` MUST write a copy of `frontend/` whose island glob is `../../features/**/islands/*.{svelte,react.tsx,solid.tsx}`.
+- `spira new` MUST write a copy of `frontend/` with inputs `src/entry.ts` and `src/inertia.ts`.
+- `spira new` MUST write `frontend/src/entry.ts` whose island glob is `../../features/**/islands/*.{svelte,react.tsx,solid.tsx}`.
+- `spira new` MUST write `frontend/src/inertia.ts` whose page glob is `../../features/**/pages/**/*.svelte`.
 - The engine MUST select the SQL dialect of the migrations and queries.
 - The engine MUST select the `engine` key in `sqlc.yaml`.
 - The engine MUST select the driver import in `main.lgo`.
@@ -153,6 +156,7 @@ The subcommand `spira new` writes a minimal application into `<dir>` from files 
 - `TestWatchGivesTheViteOriginToTheServer` proves `SPIRA_VITE_ORIGIN` is `http://localhost:5173` even when the parent holds another value.
 - `TestWatchGivesOneDemoPasswordToEveryServerStart` proves a value that is not empty on each server start, an inherited value that is kept, and the same value after a restart.
 - The generated `TestSeedDemoUserFollowsTheEnvironment`, which `TestNewGeneratedSQLiteAppRuns` runs, proves no seed without `SPIRA_SEED_DEMO_PASSWORD`, a seed with it, and a new password on a second seed.
+- The generated `TestStartPageGoesBackWithErrors`, which `TestNewGeneratedSQLiteAppRuns` runs, proves first visits, Inertia visits, flash, and validation redirects.
 - `TestFrontendCancelDuringStartupReturnsNil` proves that a cancel during startup returns nil and leaves no child.
 - `TestFrontendLaunchFailureWithLiveContextReturnsError` proves that a launch failure with a live context returns the start error.
 - `TestFrontendLaunchFailureRacingCancelReturnsError` proves that a launch failure racing a cancel returns the start error.

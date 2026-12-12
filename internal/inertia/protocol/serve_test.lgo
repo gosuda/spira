@@ -1,0 +1,298 @@
+package protocol_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/fault/faulttest"
+	"github.com/gosuda/spira/internal/inertia/protocol"
+	"github.com/gosuda/spira/web"
+)
+
+func visit(method, target string) *http.Request {
+	req := httptest.NewRequest(method, target, nil)
+	req.Header.Set("X-Inertia", "true")
+	return req
+}
+
+func serve(t *testing.T, req *http.Request, route protocol.Route) *httptest.ResponseRecorder {
+	t.Helper()
+	r := web.NewRouter()
+	r.Handle(req.Method, "/", func(ex *web.Context) (web.Reply, error) {
+		return protocol.Serve(ex, route)
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	vary := strings.ToLower(strings.Join(w.Header().Values("Vary"), ","))
+	if strings.Count(vary, "x-inertia") != 1 {
+		t.Fatalf("Vary %q does not separate plain and Inertia requests", vary)
+	}
+	return w
+}
+
+func TestValidateRegistration(t *testing.T) {
+	protocol.Validate("Root_9-app", true, true)
+	for _, tc := range []struct {
+		id              string
+		layout, handler bool
+	}{{"", true, true}, {"9app", true, true}, {"a.b", true, true}, {"app", false, true}, {"app", true, false}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("accepted invalid registration: %+v", tc)
+				}
+			}()
+			protocol.Validate(tc.id, tc.layout, tc.handler)
+		}()
+	}
+}
+
+func TestServeOrder(t *testing.T) {
+	route := protocol.Route{Version: "1234", Run: func(ex *web.Context) (web.Reply, error) {
+		return web.Empty{Status: 202}, nil
+	}, Check: func(ex *web.Context) error {
+		return web.ErrBindInvalid.WithFields(fault.Field{Name: "name", Message: "required"}).Err()
+	}}
+	for _, version := range []string{"", "4321"} {
+		req := visit("GET", "/users/?page=1&sort=name")
+		req.Header.Set("Precognition", "true")
+		req.Header.Set("X-Inertia-Version", version)
+		req.Header.Set("Cookie", "__Host-spira-inertia=bad")
+		w := serve(t, req, route)
+		if w.Code != 409 || w.Body.Len() != 0 || w.Header().Get("X-Inertia-Location") != "/users/?page=1&sort=name" || w.Header().Get("X-Inertia-Version") != "1234" {
+			t.Fatalf("stale visit: %d %v %s", w.Code, w.Header(), w.Body)
+		}
+		for _, h := range []string{"X-Inertia", "Location", "Set-Cookie", "Precognition"} {
+			if w.Header().Get(h) != "" {
+				t.Fatalf("stale visit set %s", h)
+			}
+		}
+	}
+	for _, method := range []string{"POST", "HEAD", "QUERY"} {
+		if got := serve(t, visit(method, "/"), route).Code; got != 202 {
+			t.Fatalf("%s stale response %d", method, got)
+		}
+	}
+	if got := serve(t, httptest.NewRequest("GET", "/", nil), route).Code; got != 202 {
+		t.Fatalf("plain GET response %d", got)
+	}
+}
+
+func TestPrecognitionFiltersBeforeSideEffects(t *testing.T) {
+	route := protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+		t.Fatal("Precognition ran the handler")
+		return nil, nil
+	}, Check: func(ex *web.Context) error {
+		return formError()
+	}}
+	for _, filter := range []string{" ,name, ", "other"} {
+		req := visit("POST", "/")
+		req.Header.Set("Precognition", "true")
+		req.Header.Set("Precognition-Validate-Only", filter)
+		w := serve(t, req, route)
+		if w.Header().Get("Precognition") != "true" || !strings.Contains(strings.Join(w.Header().Values("Vary"), ","), "Precognition") {
+			t.Fatalf("headers: %v", w.Header())
+		}
+		if filter == "other" {
+			if w.Code != 204 || w.Body.Len() != 0 || w.Header().Get("Precognition-Success") != "true" {
+				t.Fatalf("filtered success: %d %v %s", w.Code, w.Header(), w.Body)
+			}
+		} else if w.Code != 422 || w.Body.String() != `{"errors":{"name":"required"}}` || w.Header().Get("Precognition-Success") != "" {
+			t.Fatalf("filtered error: %d %v %s", w.Code, w.Header(), w.Body)
+		}
+	}
+	req := visit("POST", "/")
+	req.Header.Set("Precognition", "true")
+	route.Check = nil
+	if got := serve(t, req, route).Code; got != 204 {
+		t.Fatalf("untyped route: %d", got)
+	}
+	route.Check = func(ex *web.Context) error { return web.ErrBodyTooLarge.Err() }
+	if got := serve(t, req, route).Code; got != 413 {
+		t.Fatalf("non-field error became %d", got)
+	}
+}
+
+func TestHandlerFailureFallsBackToOriginalFault(t *testing.T) {
+	var log bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{})))
+	defer slog.SetDefault(prev)
+	cause := errors.New("planted-secret")
+	route := protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+		return nil, cause
+	}, Fail: func(ex *web.Context, status int, public fault.View) (web.Reply, error) {
+		if status != 500 || public.Code != "internal" || public.Message != "internal error" {
+			t.Fatalf("unsafe public view %d: %+v", status, public)
+		}
+		return web.Raw{Status: status, ContentType: "text/plain", Bytes: []byte(public.Message)}, nil
+	}}
+	w := serve(t, visit("POST", "/"), route)
+	if w.Code != 500 || w.Body.String() != "internal error" || !strings.Contains(log.String(), "inertia: handler failed") || !strings.Contains(log.String(), cause.Error()) {
+		t.Fatalf("response: %d %s, log: %s", w.Code, w.Body, log.String())
+	}
+	route.Run = func(ex *web.Context) (web.Reply, error) { return nil, web.ErrBodyTooLarge.Wrap(cause) }
+	route.Fail = func(ex *web.Context, status int, public fault.View) (web.Reply, error) {
+		return nil, errors.New("second error")
+	}
+	w = serve(t, visit("GET", "/"), route)
+	if w.Code != 413 || !strings.Contains(w.Body.String(), "web.body_too_large") {
+		t.Fatalf("lost original fault: %d %s", w.Code, w.Body)
+	}
+	faulttest.RefuseLeak(t, w.Body.Bytes(), cause.Error(), "second error")
+	route.Run = func(ex *web.Context) (web.Reply, error) {
+		return nil, fault.New("test.stop", fault.Canceled, "stopped").Err()
+	}
+	route.Fail = func(ex *web.Context, status int, public fault.View) (web.Reply, error) {
+		t.Fatal("rendered a canceled request")
+		return nil, nil
+	}
+	if got := serve(t, visit("GET", "/"), route).Code; got != 499 {
+		t.Fatalf("cancellation became %d", got)
+	}
+}
+
+func TestBackTarget(t *testing.T) {
+	for referer, want := range map[string]string{
+		"https://EXAMPLE.org/profile/?a=%2F#edit": "/profile/?a=%2F",
+		"https://example.org:443/edit?tab=info":   "/edit?tab=info",
+		"https://example.org:8443/edit?tab=info":  "/",
+		"https://example.org.evil.test/": "/", "http://example.org/edit": "/",
+		"https://example.org//evil.test/path": "/", "https://example.org/\\evil.test": "/",
+		"https://example.org/%2fevil.test": "/", "https://example.org/%5cevil.test": "/",
+		"javascript:example.org": "/", "//example.org/edit": "/", "": "/",
+	} {
+		req := visit("POST", "https://example.org/submit")
+		req.Header.Set("Referer", referer)
+		if got := protocol.BackTarget(req); got != want {
+			t.Fatalf("%q: back to %q, want %q", referer, got, want)
+		}
+	}
+}
+
+func TestVisitRedirectPolicy(t *testing.T) {
+	for _, method := range []string{"PUT", "PATCH", "DELETE", "QUERY", "POST", "GET"} {
+		for _, status := range []int{301, 302, 307, 308} {
+			w := serve(t, visit(method, "/"), protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+				return web.Redirect{To: "/ok", Status: status}, nil
+			}})
+			want := status
+			if method != "POST" && method != "GET" && status < 303 {
+				want = 303
+			}
+			if w.Code != want || w.Header().Get("Location") != "/ok" {
+				t.Fatalf("%s %d: %d %v", method, status, w.Code, w.Header())
+			}
+		}
+	}
+	route := protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+		return protocol.MarkLocation(ex, "/legacy"), nil
+	}}
+	if w := serve(t, visit("GET", "/"), route); w.Code != 409 || w.Header().Get("X-Inertia-Location") != "/legacy" {
+		t.Fatalf("marked target: %d %v", w.Code, w.Header())
+	}
+	if w := serve(t, httptest.NewRequest("GET", "/", nil), route); w.Code != 303 || w.Header().Get("Location") != "/legacy" {
+		t.Fatalf("plain target: %d %v", w.Code, w.Header())
+	}
+}
+
+func FuzzBackTarget(f *testing.F) {
+	f.Add("https://example.org/abc", "example.org")
+	f.Add("https://x/\\y", "x")
+	f.Add("//abc", "")
+	f.Fuzz(func(t *testing.T, referer, host string) {
+		req := visit("POST", "https://example.org/")
+		req.Host = host
+		req.Header.Set("Referer", referer)
+		back := protocol.BackTarget(req)
+		u, err := url.Parse(back)
+		if err != nil || !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") || strings.HasPrefix(back, `/\`) || u.Host != "" || u.IsAbs() {
+			t.Fatalf("referer=%q, host=%q, back=%q", referer, host, back)
+		}
+	})
+}
+
+func TestVisitRedirectAuthorities(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		external bool
+	}{
+		{"https://example.org/", "//elsewhere.test/a", true},
+		{"https://example.org/", "//EXAMPLE.org:443/a", false},
+		{"https://example.org:443/", "https://example.org/a", false},
+		{"http://example.org/", "//example.org:80/a", false},
+		{"https://example.org/", "//example.org:80/a", true},
+		{"https://example.org:8443/", "//example.org:443/a", true},
+		{"https://example.org:8443/", "https://example.org:8443/a", false},
+		{"https://example.org:8443/", "//example.org:8444/a", true},
+		{"https://[::1]/", "//[::1]:443/a", false},
+		{"https://[::1]/", "//[::1]:444/a", true},
+	} {
+		w := serve(t, visit("GET", tc.from), protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+			return web.Redirect{To: tc.to, Status: 302}, nil
+		}})
+		status, header, absent := 302, "Location", "X-Inertia-Location"
+		if tc.external {
+			status, header, absent = 409, "X-Inertia-Location", "Location"
+		}
+		if w.Code != status || w.Header().Get(header) != tc.to || w.Header().Get(absent) != "" {
+			t.Errorf("%s -> %s: got %d %v, want %d %s", tc.from, tc.to, w.Code, w.Header(), status, header)
+		}
+	}
+}
+
+func FuzzRedirectAdapt(f *testing.F) {
+	for _, s := range []string{
+		"/post#edit", "https://other.test/post", "https://EXAMPLE.com/post",
+		"javascript:alert(1)#x", "data:text/html,abc", "/a%23b", "https://x/#",
+		"//other.test/a", "//other.test/a#top", "https://example.com:443/a",
+		"//example.com:80/a", "//example.com:8080/a",
+	} {
+		f.Add(s, false)
+		f.Add(s, true)
+	}
+	f.Fuzz(func(t *testing.T, target string, prefetch bool) {
+		req := visit("GET", "/")
+		if prefetch {
+			req.Header.Set("Sec-Purpose", "prefetch;prerender")
+		}
+		w := serve(t, req, protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+			return web.Redirect{To: target, Status: 302}, nil
+		}})
+		u, err := url.Parse(target)
+		location, fragment := "", ""
+		if err == nil && (u.Scheme == "" || u.Scheme == "http" || u.Scheme == "https") {
+			if u.Host != "" {
+				defaultPort := "80"
+				if u.Scheme == "https" {
+					defaultPort = "443"
+				}
+				if !strings.EqualFold(u.Hostname(), req.Host) || u.Port() != "" && u.Port() != defaultPort {
+					location = target
+				}
+			}
+			if location == "" && !prefetch && strings.Contains(target, "#") {
+				fragment = target
+			}
+		}
+		if w.Header().Get("X-Inertia-Location") != location || w.Header().Get("X-Inertia-Redirect") != fragment || (w.Code == 409) != (location != "" || fragment != "") {
+			t.Fatalf("%q prefetch=%t: %d %v", target, prefetch, w.Code, w.Header())
+		}
+	})
+}
+
+func formError() error {
+	return fmt.Errorf("submit: %w", web.ErrBindUnprocessable.WithFields(
+		fault.Field{Name: "name", Message: "required"},
+		fault.Field{Name: "email", Message: "invalid"},
+		fault.Field{Name: "name", Message: "later"},
+	).Err())
+}

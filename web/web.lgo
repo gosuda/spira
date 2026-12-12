@@ -221,22 +221,21 @@ func (r *Router) answerError(c *Context, err error) {
 		slog.Error("web: error after the response was written", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
 		return
 	}
-	if f := fault.Of(err); f != nil {
-		status := statusForKind(f.Kind)
-		if status >= http.StatusInternalServerError {
-			slog.Error("web: handler failed", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
-		}
-		r.answerFault(c, err, status)
-		return
+	status := StatusOf(err)
+	if status >= http.StatusInternalServerError {
+		slog.Error("web: handler failed", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
 	}
-	slog.Error("web: handler failed", "method", c.Request.Method, "path", c.Request.URL.Path, "error", err)
-	r.answerFault(c, err, http.StatusInternalServerError)
+	r.answerFault(c, err, status)
 }
 
 const statusClientClosed = 499
 
-func statusForKind(k fault.Kind) int {
-	switch k {
+func StatusOf(err error) int {
+	f := fault.Of(err)
+	if f == nil {
+		return http.StatusInternalServerError
+	}
+	switch f.Kind {
 	case fault.Invalid:
 		return http.StatusBadRequest
 	case fault.Unprocessable:

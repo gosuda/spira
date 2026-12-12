@@ -1,0 +1,148 @@
+package inertia_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/validate"
+	"github.com/gosuda/spira/web"
+)
+
+const carryName = "__Host-spira-inertia"
+
+func carryCookie(t *testing.T, w *httptest.ResponseRecorder) map[string]string {
+	t.Helper()
+	cookie, err := http.ParseSetCookie(w.Header().Get("Set-Cookie"))
+	if err != nil {
+		t.Fatalf("missing carry: %v", err)
+		return nil
+	}
+	if cookie.Name != carryName || cookie.Path != "/" || cookie.Domain != "" || cookie.MaxAge != 300 || !cookie.HttpOnly || !cookie.Secure || cookie.SameSite != http.SameSiteLaxMode {
+		t.Fatalf("wrong carry scope or lifetime: %v", cookie)
+	}
+	return map[string]string{cookie.Name: cookie.Value}
+}
+
+func requireDeletion(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	cookie, err := http.ParseSetCookie(w.Header().Get("Set-Cookie"))
+	if err != nil || cookie.Name != carryName || cookie.MaxAge >= 0 || cookie.Path != "/" || !cookie.Secure {
+		t.Fatalf("the carry survived the page: %v", w.Header())
+	}
+}
+
+type submitProfile struct {
+	Fields profileBody `body:"json"`
+}
+
+type profileBody struct {
+	Name string `json:"name"`
+}
+
+func (s submitProfile) Check() validate.Errors {
+	var errs validate.Errors
+	errs.Require(s.Fields.Name != "", "name", "required", "Name is required.")
+	errs.Require(len(s.Fields.Name) >= 2, "name", "length", "Name is too short.")
+	return errs
+}
+
+func TestValidationErrorsGoBackToTheForm(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Route(r, app, inertia.Target{Method: "POST", Pattern: "/save"}, func(ex *web.Context, in submitProfile) (web.Reply, error) {
+		t.Fatal("invalid payload reached the handler")
+		return nil, nil
+	})
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Form", noProps{}))
+	for _, tc := range []struct { referer, back, bag, errors string }{
+		{"https://example.com/form?x=1#field", "/form?x=1", "", `{"name":"Name is required."}`},
+		{"https://example.com/form", "/form", "profile", `{"profile":{"name":"Name is required."}}`},
+		{"https://elsewhere.test/path", "/", "", `{"name":"Name is required."}`},
+		{"https://example.com//elsewhere.test/path", "/", "", `{"name":"Name is required."}`},
+	} {
+		req := httptest.NewRequest("POST", "https://example.com/save", strings.NewReader(`{"name":""}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Inertia", "true")
+		req.Header.Set("Referer", tc.referer)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != 303 || w.Header().Get("Location") != tc.back {
+			t.Fatalf("referer %q: status %d, headers %v", tc.referer, w.Code, w.Header())
+		}
+		w = record(r, visitRequest{Method: "GET", Target: tc.back, Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Error-Bag": tc.bag}, Cookies: carryCookie(t, w)})
+		requireDeletion(t, w)
+		checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Form","props":{"errors":`+tc.errors+`},"url":"`+tc.back+`","version":""}`))
+	}
+}
+
+func TestFlashSurvivesRedirectsAndVersionConflicts(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout, Version: "v2"}
+	inertia.Handle(r, app, inertia.Target{Method: "POST", Pattern: "/save"}, func(ex *web.Context) (web.Reply, error) {
+		inertia.Flash(ex, "notice", "draft")?
+		inertia.Flash(ex, "notice", "saved")?
+		inertia.ClearHistory(ex)
+		inertia.PreserveFragment(ex)
+		return web.Redirect{To: "/"}, nil
+	})
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Index", noProps{}))
+	redirect := visit(r, "POST", "/save")
+	if redirect.Code != 303 {
+		t.Fatalf("save status %d", redirect.Code)
+	}
+	carry := carryCookie(t, redirect)
+	for _, tc := range []struct { version, purpose string; status int }{{"v1", "", 409}, {"v2", "prefetch", 200}} {
+		w := record(r, visitRequest{Method: "GET", Target: "/", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Version": tc.version, "Purpose": tc.purpose}, Cookies: carry})
+		if w.Code != tc.status || w.Header().Get("Set-Cookie") != "" || strings.Contains(w.Body.String(), "saved") {
+			t.Fatalf("%s/%s consumed carry: %d %v %s", tc.version, tc.purpose, w.Code, w.Header(), w.Body)
+		}
+	}
+	get := visitRequest{Method: "GET", Target: "/", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Version": "v2"}, Cookies: carry}
+	w := record(r, get)
+	requireDeletion(t, w)
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Index","version":"v2","url":"/","props":{"errors":{}},"flash":{"notice":"saved"},"clearHistory":true,"preserveFragment":true}`))
+	get.Cookies = nil
+	checkJSON(t, record(r, get).Body.Bytes(), []byte(`{"component":"Index","version":"v2","url":"/","props":{"errors":{}}}`))
+}
+
+func TestHistoryFlagsOnlyWhenTrue(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout, EncryptHistory: true}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(ex *web.Context) (web.Reply, error) {
+		return inertia.Render(ex, app, inertia.Page[noProps]{Component: "Public", EncryptHistory: false})
+	})
+	w := visit(r, "GET", "/")
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Public","url":"/","version":"","props":{"errors":{}}}`))
+}
+
+func TestPrecognitionNeverRunsTheHandler(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Route(r, app, inertia.Target{Method: "POST", Pattern: "/"}, func(*web.Context, profile) (web.Reply, error) {
+		t.Fatal("validation caused a write")
+		return nil, nil
+	})
+	for _, tc := range []struct { target, only string; status int; body string }{
+		{"/?name=Ada&email=a", "", 204, ""},
+		{"/", "unrelated", 204, ""},
+		{"/", "email", 422, `{"errors":{"email":"The email field is required."}}`},
+		{"/", "", 422, `{"errors":{"email":"The email field is required.","name":"The name field is required."}}`},
+	} {
+		w := record(r, visitRequest{Method: "POST", Target: tc.target, Headers: map[string]string{"Precognition": "true", "Precognition-Validate-Only": tc.only}})
+		h := w.Header()
+		if w.Code != tc.status || h.Get("Precognition") != "true" || h.Get("X-Inertia") != "" || h.Get("Set-Cookie") != "" || strings.Join(h.Values("Vary"), ", ") != "X-Inertia, Precognition" {
+			t.Fatalf("validate %q: %d %v", tc.only, w.Code, h)
+		}
+		if tc.status == 422 {
+			checkJSON(t, w.Body.Bytes(), []byte(tc.body))
+			if h.Get("Precognition-Success") != "" {
+				t.Fatal("validation failure advertised success")
+			}
+		} else if h.Get("Precognition-Success") != "true" || w.Body.Len() != 0 {
+			t.Fatalf("validation success: %v %s", h, w.Body)
+		}
+	}
+}

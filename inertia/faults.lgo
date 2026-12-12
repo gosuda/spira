@@ -1,0 +1,14 @@
+package inertia
+
+import (
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/internal/inertia/protocol"
+)
+
+var ErrOutsideRoute = protocol.ErrOutsideRoute
+var ErrCarryTooLarge = protocol.ErrCarryTooLarge
+var ErrEncode = protocol.ErrEncode
+
+func faults() []*fault.Error {
+	return []*fault.Error{ErrOutsideRoute, ErrCarryTooLarge, ErrEncode}
+}

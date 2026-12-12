@@ -5,7 +5,7 @@ export GOROOT := logos_root
 export GOTOOLCHAIN := "local"
 export PATH := logos_root / "bin" + ":" + env_var("PATH")
 
-gate: sql-check build lint test web slop
+gate: sql-check build lint test web e2e slop
 
 build:
     logos build ./...
@@ -92,6 +92,20 @@ web:
     pnpm --dir frontend install --frozen-lockfile
     pnpm --dir frontend run check
     pnpm --dir frontend run build
+
+e2e:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export SPIRA_E2E_DIR PLAYWRIGHT_BROWSERS_PATH=0
+    SPIRA_E2E_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spira-e2e.XXXXXXXX")"
+    trap 'rm -rf -- "${SPIRA_E2E_DIR:?}"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    pnpm --dir frontend install --frozen-lockfile
+    pnpm --dir frontend run build --outDir "$SPIRA_E2E_DIR/frontend/dist"
+    logos build -o "$SPIRA_E2E_DIR/shop" ./example/shop
+    pnpm --dir frontend exec playwright install --only-shell chromium
+    pnpm --dir frontend exec playwright test
 
 eject:
     rm -rf /tmp/spira-eject

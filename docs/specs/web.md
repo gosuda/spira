@@ -5,7 +5,7 @@ Package `web` routes HTTP and writes a closed set of replies. The application au
 ## Interface
 
 ```lgo
-type Reply interface { Page | Fragment | Data | Redirect | Problem | Empty | Stream | Delegate }
+type Reply interface { Page | Fragment | Data | Raw | Redirect | Problem | Empty | Stream | Delegate }
 
 type Page struct {
 	Title  string
@@ -25,6 +25,12 @@ type Fragment struct {
 type Data struct {
 	Value  any
 	Status int = 200
+}
+
+type Raw struct {
+	ContentType string
+	Status      int = 200
+	Bytes       []byte
 }
 
 type Redirect struct {
@@ -73,6 +79,7 @@ type Router struct {
 }
 
 func NewRouter() *Router
+func StatusOf(err error) int
 func (r *Router) Use(stages ...Stage)
 func (r *Router) Group(prefix string, build func(g *Router))
 func (r *Router) Handle(method string, pattern string, h Handler)
@@ -266,6 +273,7 @@ func TrackConn(ctx context.Context, conn net.Conn) (net.Conn, error)
 - When the inner pattern starts with a host, the parent prefix MUST follow that host.
 - The router MUST write a reply at the stage that returns it.
 - The router MUST write an error at the stage that returns it.
+- `StatusOf` MUST return the status that the router writes for that error.
 - `next` MUST return `nil, nil`.
 - A stage MUST read the written status from `Context.Status`.
 - `Context.Wrote` MUST report whether the status is written.
@@ -355,6 +363,9 @@ func TrackConn(ctx context.Context, conn net.Conn) (net.Conn, error)
 - A set `Trigger` MUST write `HX-Trigger`.
 - `Data` MUST encode `Value` with `encoding/json/v2`.
 - `Data` MUST use content type `application/json`.
+- `Raw` MUST set `Content-Type` to `ContentType`.
+- `Raw` MUST write `Status` and then `Bytes` in one write.
+- `Raw` MUST follow the `CacheControl` rule of the other replies.
 - An htmx request that is not boosted MUST answer 200 with `HX-Redirect`.
 - Any other `Redirect` MUST set `Location` to `To`.
 - Any other `Redirect` MUST use `Status`.
@@ -459,6 +470,7 @@ func TrackConn(ctx context.Context, conn net.Conn) (net.Conn, error)
 - `web: page reply has no layout; set Router.Layout` is the detail of a full page with no `Layout`.
 - `web: encode data reply: <cause>` when `Data` does not encode.
 - `web: write data reply: <cause>` when the data body write fails.
+- `web: write raw reply: <cause>` when the raw body write fails.
 - `web: encode problem: <cause>` when a problem does not encode.
 - `web: write problem: <cause>` when the problem body write fails.
 - `web: stream: <cause>` when `Stream.Write` fails.
@@ -506,6 +518,8 @@ func TrackConn(ctx context.Context, conn net.Conn) (net.Conn, error)
 - `TestConflictingPatternPanics` proves that a second `Handle` of the same pattern panics and names it.
 - `TestFragmentWritesHtmxHeaders` proves the four `HX-*` fragment headers.
 - `TestDataReplyEncodesJSON` and `TestDataEncodeFailureAnswersProblem` prove JSON and the encode failure.
+- `TestRawReplyWritesBytesOnce` and `TestRawFailureDoesNotWriteASecondBody` prove the raw reply and write failure rules.
+- `TestStatusOfMatchesAnswerError` checks the router and `StatusOf` for every fault kind and an ordinary error.
 - `TestCacheControlSetsHeaderOnSuccessOnly` proves the 2xx limit.
 - `TestAccessLogRecordsRequestFields` proves the log fields.
 - `TestRoutesListsRegistrationOrder` proves route order, including a group prefix.

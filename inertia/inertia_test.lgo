@@ -1,0 +1,451 @@
+package inertia_test
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/fault/faulttest"
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/inertia/inertiatest"
+	"github.com/gosuda/spira/schema"
+	"github.com/gosuda/spira/web"
+)
+
+func visit(r *web.Router, method string, target string) *httptest.ResponseRecorder {
+	return record(r, visitRequest{Method: method, Target: target, Headers: map[string]string{"X-Inertia": "true"}})
+}
+
+func TestFirstVisitDocumentHoldsThePageScriptBeforeTheMount(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout, ID: "Main_1-a"}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Index", noProps{}))
+	w := record(r, visitRequest{Method: "GET", Target: "/"})
+	if w.Code != 200 || w.Header().Get("Content-Type") != "text/html; charset=utf-8" || w.Header().Get("X-Inertia") != "" {
+		t.Fatalf("document status %d, headers %v", w.Code, w.Header())
+	}
+	before, script, found := strings.Cut(w.Body.String(), `<script data-page="Main_1-a" type="application/json">`)
+	if !found || !strings.HasPrefix(before, "<!doctype html>") || !strings.HasSuffix(before, "<body>") {
+		t.Fatalf("page script not in document body: %s", w.Body)
+	}
+	page, after, found := strings.Cut(script, "</script>")
+	if !found || !strings.HasPrefix(after, `<div id="Main_1-a"></div>`) {
+		t.Fatalf("mount did not follow the script: %s", w.Body)
+	}
+	checkJSON(t, []byte(page), []byte(`{"component":"Index","props":{"errors":{}},"url":"/","version":""}`))
+}
+
+func TestPagePropsCannotCloseTheScriptElement(t *testing.T) {
+	const hostile = "</script><script>alert(1)</script> & \u2028 \u2029"
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Message", messageProps{Message: hostile}))
+	w := record(r, visitRequest{Method: "GET", Target: "/"})
+	body := w.Body.String()
+	if strings.Count(body, "</script>") != 1 || !strings.Contains(body, `\u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e \u0026`) {
+		t.Fatalf("unsafe script contents: %s", body)
+	}
+	_, rest, _ := strings.Cut(body, `type="application/json">`)
+	page, _, _ := strings.Cut(rest, "</script>")
+	var decoded struct { Props messageProps `json:"props"` }
+	if err := json.Unmarshal([]byte(page), &decoded); err != nil || decoded.Props.Message != hostile {
+		t.Fatalf("script round trip changed the prop: %q, %v", decoded.Props.Message, err)
+	}
+}
+
+func TestVisitGetsJSONWithInertiaHeader(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Route(r, app, inertia.Target{Method: "GET", Pattern: "/edit"}, func(ex *web.Context, in profile) (web.Reply, error) {
+		return inertia.Render(ex, app, inertia.Page[editProps]{Component: "Edit", Props: editProps{User: user{Name: in.Name ?? ""}}})
+	})
+	routes := r.Routes()
+	if len(routes) != 1 || routes[0].Pattern != "/edit" {
+		t.Fatalf("unregistered page route: %v", routes)
+	}
+	obj, ok := routes[0].In.(schema.Object)
+	if !ok || len(obj.Fields) != 2 || obj.Fields[0].Source != "query" || obj.Fields[0].Wire != "name" {
+		t.Fatalf("missing form schema: %v", obj)
+	}
+	w := record(r, visitRequest{Method: "GET", Target: "/edit?name=A%2BB&email=abc", Headers: map[string]string{"X-Inertia": "1"}})
+	if w.Code != 200 || w.Header().Get("X-Inertia") != "true" || w.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("visit status %d, headers %v", w.Code, w.Header())
+	}
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Edit","props":{"user":{"name":"A+B"},"errors":{}},"url":"/edit?name=A%2BB&email=abc","version":""}`))
+}
+
+func TestRouteExposesEmptyInputAndHandleStaysUnbound(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Route(r, app, inertia.Target{Method: "POST", Pattern: "/bound"}, func(*web.Context, struct{}) (web.Reply, error) {
+		return web.Empty{Status: 201}, nil
+	})
+	inertia.Handle(r, app, inertia.Target{Method: "POST", Pattern: "/unbound"}, redirect("/", 303))
+	routes := r.Routes()
+	if len(routes) != 2 {
+		t.Fatalf("missing routes: %v", routes)
+	}
+	obj, ok := routes[0].In.(schema.Object)
+	if !ok || len(obj.Fields) != 0 || routes[1].In != nil {
+		t.Fatalf("expected an empty object for Route and no input for Handle: %v", routes)
+	}
+	if w := visit(r, "POST", "/bound"); w.Code != 201 {
+		t.Fatalf("empty input did not reach the handler: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestEveryReplyVariesOnXInertia(t *testing.T) {
+	r := web.NewRouter()
+	r.Use(func(next web.Handler) web.Handler {
+		return func(ex *web.Context) (web.Reply, error) {
+			ex.ResponseHeader().Add("Vary", "Accept, x-INERTIA")
+			return next(ex)
+		}
+	})
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/page"}, show(app, "Page", noProps{}))
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/redirect"}, redirect("/page", 302))
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/conflict"}, redirect("/page#id", 302))
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/fault"}, func(*web.Context) (web.Reply, error) { return nil, web.ErrBindInvalid.Err() })
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/problem"}, func(*web.Context) (web.Reply, error) { return web.Problem{Status: 403}, nil })
+	for path, status := range map[string]int{"/page": 200, "/redirect": 302, "/conflict": 409, "/fault": 400, "/problem": 403} {
+		w := visit(r, "GET", path)
+		vary := strings.ToLower(strings.Join(w.Header().Values("Vary"), ","))
+		if w.Code != status || strings.Count(vary, "x-inertia") != 1 || !strings.Contains(vary, "accept") {
+			t.Errorf("%s: status %d, Vary %q", path, w.Code, vary)
+		}
+	}
+}
+
+func TestStaleVersionGetIsAConflictAndSkipsTheHandler(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Version: "fresh", Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(*web.Context) (web.Reply, error) {
+		t.Fatal("stale asset request reached handler")
+		return nil, nil
+	})
+	for _, version := range []string{"", "prior"} {
+		w := record(r, visitRequest{Method: "GET", Target: "/books/?x=1&y=2", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Version": version}, Cookies: map[string]string{carryName: "eyJjbGVhckhpc3RvcnkiOnRydWV9"}})
+		checkResponse(t, w, visitResponse{Status: 409, Headers: map[string]string{"Vary": "X-Inertia", "X-Inertia-Location": "/books/?x=1&y=2", "X-Inertia-Version": "fresh"}, Absent: []string{"X-Inertia", "Set-Cookie"}})
+	}
+}
+
+func TestNonGetWithStaleVersionRuns(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Version: "fresh", Layout: layout}
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "QUERY"} {
+		inertia.Handle(r, app, inertia.Target{Method: method, Pattern: "/"}, redirect("/saved", 303))
+		w := visit(r, method, "/")
+		if w.Code != 303 || w.Header().Get("Location") != "/saved" || w.Header().Get("X-Inertia-Location") != "" {
+			t.Errorf("%s did not reach the handler: %d %v", method, w.Code, w.Header())
+		}
+	}
+}
+
+func TestRedirectsFollowTheVisitRules(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		status int
+		to string
+		prefetch string
+		want int
+		header string
+	}{
+		{"PUT", 301, "/a", "", 303, "Location"},
+		{"PATCH", 302, "/a", "", 303, "Location"},
+		{"DELETE", 302, "/a", "", 303, "Location"},
+		{"QUERY", 301, "/a", "", 303, "Location"},
+		{"POST", 302, "/a", "", 302, "Location"},
+		{"PATCH", 307, "/a", "", 307, "Location"},
+		{"GET", 302, "https://example.com/here", "", 302, "Location"},
+		{"GET", 302, "https://elsewhere.test/a", "", 409, "X-Inertia-Location"},
+		{"GET", 302, "https://elsewhere.test/a#b", "", 409, "X-Inertia-Location"},
+		{"GET", 302, "/a#b", "", 409, "X-Inertia-Redirect"},
+		{"GET", 302, "/a#b", "prefetch;prerender", 302, "Location"},
+		{"GET", 302, "javascript:alert(1)#b", "", 500, ""},
+	} {
+		r := web.NewRouter()
+		app := &inertia.App[noProps]{Layout: layout}
+		inertia.Handle(r, app, inertia.Target{Method: tc.method, Pattern: "/"}, redirect(tc.to, tc.status))
+		w := record(r, visitRequest{Method: tc.method, Target: "/", Headers: map[string]string{"X-Inertia": "true", "Sec-Purpose": tc.prefetch}})
+		if w.Code != tc.want || tc.header != "" && w.Header().Get(tc.header) != tc.to {
+			t.Errorf("%s %d to %s: got %d %v", tc.method, tc.status, tc.to, w.Code, w.Header())
+		}
+		for _, key := range []string{"Location", "X-Inertia-Redirect", "X-Inertia-Location", "X-Inertia"} {
+			if key != tc.header && w.Header().Get(key) != "" {
+				t.Errorf("%s: unexpected %s", tc.to, key)
+			}
+		}
+	}
+}
+
+func TestLocationRequestsFullNavigationOnlyOnVisits(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(ex *web.Context) (web.Reply, error) {
+		return inertia.Location(ex, "/ordinary"), nil
+	})
+	w := visit(r, "GET", "/")
+	checkResponse(t, w, visitResponse{Status: 409, Headers: map[string]string{"Vary": "X-Inertia", "X-Inertia-Location": "/ordinary"}})
+	w = record(r, visitRequest{Method: "GET", Target: "/"})
+	checkResponse(t, w, visitResponse{Status: 303, Headers: map[string]string{"Vary": "X-Inertia", "Location": "/ordinary"}})
+}
+
+func TestLocationWithFragmentRequestsFullNavigationOnVisits(t *testing.T) {
+	for _, target := range []string{"/ordinary#details", "https://elsewhere.test/docs#api"} {
+		r := web.NewRouter()
+		app := &inertia.App[noProps]{Layout: layout}
+		inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(ex *web.Context) (web.Reply, error) {
+			return inertia.Location(ex, target), nil
+		})
+		for _, headers := range []map[string]string{
+			{"X-Inertia": "true"},
+			{"X-Inertia": "true", "Purpose": "prefetch"},
+		} {
+			w := record(r, visitRequest{Method: "GET", Target: "/", Headers: headers})
+			checkResponse(t, w, visitResponse{Status: 409, Headers: map[string]string{"Vary": "X-Inertia", "X-Inertia-Location": target}})
+		}
+		w := record(r, visitRequest{Method: "GET", Target: "/"})
+		checkResponse(t, w, visitResponse{Status: 303, Headers: map[string]string{"Vary": "X-Inertia", "Location": target}})
+	}
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(ex *web.Context) (web.Reply, error) {
+		return inertia.Location(ex, "javascript:alert(1)#x"), nil
+	})
+	w := visit(r, "GET", "/")
+	if w.Code != 500 || w.Header().Get("X-Inertia-Location") != "" || w.Header().Get("X-Inertia-Redirect") != "" || w.Header().Get("Location") != "" || w.Header().Get("X-Inertia") != "" {
+		t.Fatalf("unsafe location target: %d %v", w.Code, w.Header())
+	}
+}
+
+type selectionProps struct {
+	User   user                 `json:"user"`
+	Token  inertia.Lazy[string] `json:"token"`
+	Secret inertia.Lazy[string] `json:"-"`
+	News   inertia.Lazy[string] `json:"news"`
+}
+
+func TestPartialReloadSelectsOnlyAndExcept(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	loads := 0
+	props := selectionProps{
+		User: user{Name: "Ada"}, Token: inertia.Lazy[string]{When: inertia.Always, Load: loadText("csrf")},
+		Secret: inertia.Lazy[string]{Load: failedLoad},
+		News: inertia.Lazy[string]{Load: func(context.Context) (string, error) { loads++; return "updates", nil }},
+	}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Home", props))
+	for _, tc := range []struct { component, only, except, props string; loads int }{
+		{"Home", " user.name, news, token ", "news,token", `{"user":{"name":"Ada"},"token":"csrf","errors":{}}`, 0},
+		{"Home", "", "user, token", `{"token":"csrf","news":"updates","errors":{}}`, 1},
+		{"Other", "token", "news,user", `{"user":{"name":"Ada"},"news":"updates","token":"csrf","errors":{}}`, 1},
+	} {
+		loads = 0
+		w := record(r, visitRequest{Method: "GET", Target: "/", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Partial-Component": tc.component, "X-Inertia-Partial-Data": tc.only, "X-Inertia-Partial-Except": tc.except}})
+		if loads != tc.loads {
+			t.Errorf("%s only %q except %q: loaded news %d times", tc.component, tc.only, tc.except, loads)
+		}
+		checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Home","url":"/","version":"","props":`+tc.props+`}`))
+	}
+}
+
+type timedProps struct {
+	Options inertia.Lazy[string] `json:"options"`
+	Private inertia.Lazy[string] `json:"private"`
+	More    inertia.Lazy[string] `json:"more"`
+}
+
+func TestDeferredOptionalOnceScrollMetadata(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	props := timedProps{
+		Options: inertia.Lazy[string]{Once: inertia.Once{Key: "cache", For: time.Minute}, Load: loadText("loaded")},
+		Private: inertia.Lazy[string]{When: inertia.Optional, Load: failedLoad},
+		More: inertia.Lazy[string]{When: inertia.Deferred, Load: failedLoad},
+	}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Home", props))
+	before := time.Now().Add(time.Minute).UnixMilli()
+	w := record(r, visitRequest{Method: "GET", Target: "/", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Except-Once-Props": "cache"}})
+	after := time.Now().Add(time.Minute).UnixMilli()
+	var page struct {
+		Once map[string]struct { Expires int64 `json:"expiresAt"`; Prop string `json:"prop"` } `json:"onceProps"`
+		Groups map[string][]string `json:"deferredProps"`
+		Props map[string]any `json:"props"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+		return
+	}
+	entry, ok := page.Once["cache"]
+	if !ok || entry.Prop != "options" || entry.Expires < before || entry.Expires > after || len(page.Props) != 1 || strings.Join(page.Groups["default"] ?? nil, ",") != "more" {
+		t.Fatalf("incorrect once or deferred metadata: %s", w.Body)
+	}
+	w = record(r, visitRequest{Method: "GET", Target: "/", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Partial-Component": "Home", "X-Inertia-Partial-Data": "options", "X-Inertia-Except-Once-Props": "cache"}})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"options":"loaded"`) || strings.Contains(w.Body.String(), `"deferredProps"`) {
+		t.Fatalf("client could not force a partial reload: %s", w.Body)
+	}
+}
+
+type treeNodes struct {
+	Nodes []string `json:"nodes"`
+}
+
+type scrollMergeProps struct {
+	Feed     inertia.Value[names]    `json:"feed"`
+	Messages inertia.Value[names]    `json:"messages"`
+	Tree     inertia.Lazy[treeNodes] `json:"tree"`
+}
+
+func TestScrollMergePrecedence(t *testing.T) {
+	const base = `{"component":"Timeline","props":{"feed":{"data":["a"]},"messages":{"data":["b"]},"tree":{"nodes":["c"]},"errors":{}},"url":"/","version":""`
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	props := scrollMergeProps{
+		Feed: inertia.Value[names]{
+			Value:  names{Data: []string{"a"}},
+			Scroll: inertia.Scroll{Next: "2", Current: "1"},
+		},
+		Messages: inertia.Value[names]{
+			Value:  names{Data: []string{"b"}},
+			Merge:  inertia.Prepend,
+			Scroll: inertia.Scroll{Previous: "1", Current: "2"},
+		},
+		Tree: inertia.Lazy[treeNodes]{
+			Load:   func(context.Context) (treeNodes, error) { return treeNodes{Nodes: []string{"c"}}, nil },
+			Merge:  inertia.Deep,
+			At:     "nodes",
+			Scroll: inertia.Scroll{Next: "cursor-2", Current: "cursor-1"},
+		},
+	}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Timeline", props))
+	for _, tc := range []struct {
+		intent, reset string
+		appendPaths, prependPaths, deepPaths string
+	}{
+		{"", "", "feed.data", "messages.data", "tree.nodes"},
+		{"prepend", "", "", "feed.data,messages.data,tree.nodes", ""},
+		{"append", "", "feed.data,messages.data,tree.nodes", "", ""},
+		{"sideways", "", "feed.data", "messages.data", "tree.nodes"},
+		{"", "messages,tree", "feed.data", "", ""},
+	} {
+		headers := map[string]string{"X-Inertia": "true"}
+		if tc.intent != "" {
+			headers["X-Inertia-Infinite-Scroll-Merge-Intent"] = tc.intent
+		}
+		if tc.reset != "" {
+			headers["X-Inertia-Reset"] = tc.reset
+		}
+		w := record(r, visitRequest{Method: "GET", Target: "/", Headers: headers})
+		page := inertiatest.Read(t, w)
+		if strings.Join(page.MergeProps, ",") != tc.appendPaths ||
+			strings.Join(page.PrependProps, ",") != tc.prependPaths ||
+			strings.Join(page.DeepMergeProps, ",") != tc.deepPaths {
+			t.Errorf("intent %q, reset %q: incorrect merge paths: %s", tc.intent, tc.reset, w.Body)
+		}
+		for _, name := range []string{"feed", "messages", "tree"} {
+			var scroll struct { Reset bool `json:"reset"` }
+			raw, ok := page.ScrollProps[name]
+			if !ok || json.Unmarshal(raw, &scroll) != nil || scroll.Reset != (tc.reset != "" && name != "feed") {
+				t.Errorf("reset %q: incorrect %s metadata: %s", tc.reset, name, raw)
+			}
+		}
+	}
+}
+
+func TestRescuedDeferredPropIsLeftOutWithStatus200(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Index", rescuedProps{Permissions: inertia.Lazy[string]{When: inertia.Deferred, Load: failedLoad, Rescue: true}}))
+	w := record(r, visitRequest{Method: "GET", Target: "/", Headers: map[string]string{"X-Inertia": "true", "X-Inertia-Partial-Component": "Index", "X-Inertia-Partial-Data": "permissions"}})
+	if w.Code != 200 {
+		t.Fatalf("rescued load status %d", w.Code)
+	}
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Index","url":"/","version":"","props":{"errors":{}},"rescuedProps":["permissions"]}`))
+}
+
+func TestEmptySharedPropsKeepShareEffects(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout, Share: func(ex *web.Context) (noProps, error) {
+		inertia.ClearHistory(ex)
+		return noProps{}, nil
+	}}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Index", noProps{}))
+	w := visit(r, "GET", "/")
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Index","url":"/","version":"","props":{"errors":{}},"clearHistory":true}`))
+}
+
+type sharedUser struct {
+	User inertia.Lazy[string] `json:"user"`
+	Site string               `json:"site"`
+}
+
+func TestPagePropReplacesSharedProp(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[sharedUser]{Layout: layout, Share: func(*web.Context) (sharedUser, error) {
+		return sharedUser{User: inertia.Lazy[string]{Load: failedLoad}, Site: "home"}, nil
+	}}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Show", editProps{User: user{Name: "Ada"}}))
+	w := visit(r, "GET", "/")
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Show","url":"/","version":"","props":{"user":{"name":"Ada"},"site":"home","errors":{}},"sharedProps":["site"]}`))
+}
+
+func TestInvalidRegistrationPanicsBeforeMount(t *testing.T) {
+	for _, id := range []string{"", "3d", "-a", "a b", "app\"", "a/b", "é"} {
+		app := &inertia.App[noProps]{ID: id, Layout: layout}
+		rejectRegistration(t, func(r *web.Router) { inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Home", noProps{})) })
+	}
+	app := &inertia.App[noProps]{Layout: layout}
+	rejectRegistration(t, func(r *web.Router) { inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, nil) })
+	rejectRegistration(t, func(r *web.Router) { inertia.Route[noProps, profile](r, app, inertia.Target{Method: "POST", Pattern: "/"}, nil) })
+	app.Layout = nil
+	rejectRegistration(t, func(r *web.Router) { inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Home", noProps{})) })
+	rejectRegistration(t, func(r *web.Router) {
+		inertia.Route(r, app, inertia.Target{Method: "POST", Pattern: "/"}, func(*web.Context, profile) (web.Reply, error) { return web.Empty{}, nil })
+	})
+}
+
+func rejectRegistration(t *testing.T, register func(*web.Router)) {
+	t.Helper()
+	r := web.NewRouter()
+	defer func() {
+		if recover() == nil || len(r.Routes()) != 0 {
+			t.Fatal("invalid registration reached the router")
+		}
+	}()
+	register(r)
+}
+
+func TestErrorPageRendersHandlerFaultsWithoutCause(t *testing.T) {
+	const secret = "private-key-at-warehouse"
+	cause := errors.New(secret + "</script><script>")
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout, ErrorPage: "Failure"}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(*web.Context) (web.Reply, error) {
+		return nil, fault.New("shop.gone", fault.NotFound, "Not found.").Wrap(cause)
+	})
+	w := visit(r, "GET", "/")
+	if w.Code != 404 || w.Header().Get("X-Inertia") != "true" {
+		t.Fatalf("fault did not render as a page: %d %v", w.Code, w.Header())
+	}
+	faulttest.RefuseLeak(t, w.Body.Bytes(), secret, "</script>")
+	checkJSON(t, w.Body.Bytes(), []byte(`{"component":"Failure","url":"/","version":"","props":{"error":{"status":404,"code":"shop.gone","message":"Not found."},"errors":{}}}`))
+}
+
+func TestStageErrorsBypassTheErrorPage(t *testing.T) {
+	r := web.NewRouter()
+	r.Use(func(web.Handler) web.Handler {
+		return func(*web.Context) (web.Reply, error) { return nil, web.ErrBindInvalid.Err() }
+	})
+	app := &inertia.App[noProps]{Layout: layout, ErrorPage: "Failure"}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "Home", noProps{}))
+	w := visit(r, "GET", "/")
+	if w.Code != 400 || w.Header().Get("Content-Type") != "application/problem+json" || w.Header().Get("X-Inertia") != "" {
+		t.Fatalf("stage error became a page: %d %v", w.Code, w.Header())
+	}
+}

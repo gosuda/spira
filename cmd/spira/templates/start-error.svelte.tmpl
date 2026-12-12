@@ -1,0 +1,18 @@
+<script lang="ts">
+	type Failure = {
+		status: number;
+		code: string;
+		message: string;
+	};
+
+	let { error }: { error: Failure } = $props();
+</script>
+
+<svelte:head>
+	<title>{error.status}</title>
+</svelte:head>
+
+<main>
+	<h1>{error.status}</h1>
+	<p>{error.message}</p>
+</main>

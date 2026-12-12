@@ -11,13 +11,17 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gosuda/spira/asset"
+	"github.com/gosuda/spira/auth"
 	"github.com/gosuda/spira/config"
+	"github.com/gosuda/spira/db"
 	shopmain "github.com/gosuda/spira/example/shop"
+	"github.com/gosuda/spira/example/shop/db/store"
 	"github.com/gosuda/spira/view"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -75,9 +79,51 @@ func TestAssembledShopRoutes(t *testing.T) {
 	t.Run("HtmxCatalogFragment", func(t *testing.T) {
 		testAssembledCatalogFragment(t, shop)
 	})
+	t.Run("History", func(t *testing.T) {
+		testAssembledHistory(t, shop, pool)
+	})
 	t.Run("NavLinksResolve", func(t *testing.T) {
 		testAssembledNavLinksResolve(t, shop)
 	})
+}
+
+func testAssembledHistory(t *testing.T, shop *httptest.Server, pool *db.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	hash, err := auth.HashPassword(assembledAccountPassword)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+		return
+	}
+	if _, err := store.CreateUser(ctx, pool, assembledAccountUser, hash); err != nil {
+		t.Fatalf("seed history account: %v", err)
+	}
+	if status, _ := getAssembledShop(t, shop, "/history", nil); status != http.StatusUnauthorized {
+		t.Fatalf("GET /history without a session: status %d, want 401", status)
+	}
+	login := postAssembledAccountLogin(t, shop, assembledAccountUser, assembledAccountPassword)
+	cookie := login.session
+	if cookie == nil {
+		t.Fatal("login did not issue a session")
+		return
+	}
+	headers := http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}
+	status, body := getAssembledShop(t, shop, "/history", headers)
+	if status != http.StatusOK || !startsAsAssembledHTMLDocument(body) || !bytes.Contains(body, []byte("/src/inertia.ts")) || bytes.Contains(body, []byte("/src/entry.ts")) {
+		t.Fatalf("GET /history did not load the Inertia entry alone: status %d, body %s", status, body)
+	}
+	headers.Set("X-Inertia", "true")
+	status, body = getAssembledShop(t, shop, "/history", headers)
+	var page struct {
+		Component string `json:"component"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatalf("decode history visit: %v", err)
+	}
+	if status != http.StatusOK || page.Component != "History/Index" {
+		t.Fatalf("history visit: status %d, component %q", status, page.Component)
+	}
 }
 
 func getAssembledShop(t *testing.T, shop *httptest.Server, path string, headers http.Header) (int, []byte) {
@@ -260,9 +306,8 @@ func testAssembledNavLinksResolve(t *testing.T, shop *httptest.Server) {
 		return
 	}
 	links := assembledNavHrefs(page)
-	if len(links) == 0 {
-		t.Fatal("the shop nav holds no local links")
-		return
+	if !slices.Contains(links, "/history") {
+		t.Fatal("the shop nav lacks an order history link")
 	}
 	for _, href := range links {
 		if status, _ := getAssembledShop(t, shop, href, nil); status == http.StatusNotFound {

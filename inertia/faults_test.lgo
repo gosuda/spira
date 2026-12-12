@@ -1,0 +1,85 @@
+package inertia_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/fault/faulttest"
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/web"
+)
+
+func TestFaults(t *testing.T) {
+	faulttest.CheckTable(t, "../docs/specs/inertia.md", inertia.FaultsForTest())
+}
+
+func TestRenderOutsideRouteIsInternal(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	r.Handle("GET", "/", func(ex *web.Context) (web.Reply, error) {
+		if err := inertia.Flash(ex, "notice", "private"); !errors.Is(err, inertia.ErrOutsideRoute) {
+			t.Fatalf("outside Flash: %v", err)
+		}
+		_, err := inertia.Render(ex, app, inertia.Page[noProps]{Component: "Home"})
+		if !errors.Is(err, inertia.ErrOutsideRoute) {
+			t.Fatalf("outside Render: %v", err)
+		}
+		return nil, err
+	})
+	w := visit(r, "GET", "/")
+	if w.Code != 500 || w.Header().Get("X-Inertia") != "" || w.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("outside reply: %d %v", w.Code, w.Header())
+	}
+	faulttest.RefuseLeak(t, w.Body.Bytes(), "private", "inertia.outside_route")
+}
+
+func TestRenderFailurePreservesTheCauseWithoutSendingIt(t *testing.T) {
+	secret := errors.New("private-catalog-key</script>")
+	r := web.NewRouter()
+	app := &inertia.App[sharedTitle]{Layout: layout, Share: func(*web.Context) (sharedTitle, error) {
+		return sharedTitle{}, secret
+	}}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, func(ex *web.Context) (web.Reply, error) {
+		props := onceProps{Foo: inertia.Lazy[string]{Load: func(ctx context.Context) (string, error) {
+			if ctx != ex.Ctx() {
+				t.Error("Load lost the request context")
+			}
+			if ex.Request.URL.Path == "/prop" {
+				return "", secret
+			}
+			return "value", nil
+		}}}
+		_, err := inertia.Render(ex, app, inertia.Page[onceProps]{Component: "Home", Props: props})
+		if !errors.Is(err, secret) || ex.ResponseHeader().Get("X-Inertia") != "" {
+			t.Fatalf("lost cause or committed page on failure: %v %v", err, ex.ResponseHeader())
+		}
+		return nil, err
+	})
+	for _, path := range []string{"/prop", "/share"} {
+		w := visit(r, "GET", path)
+		if w.Code != 500 || w.Header().Get("X-Inertia") != "" {
+			t.Fatalf("failed render: %d %v", w.Code, w.Header())
+		}
+		faulttest.RefuseLeak(t, w.Body.Bytes(), "private-catalog-key", "</script>", "Home")
+	}
+}
+
+func TestInvalidAndOversizeFlashDoNotReachTheClient(t *testing.T) {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout}
+	inertia.Handle(r, app, inertia.Target{Method: "POST", Pattern: "/"}, func(ex *web.Context) (web.Reply, error) {
+		if err := inertia.Flash(ex, "number", math.Inf(1)); !errors.Is(err, inertia.ErrEncode) {
+			t.Fatalf("non-JSON value: %v", err)
+		}
+		inertia.Flash(ex, "notice", strings.Repeat("private-carry", 400))?
+		return web.Redirect{To: "/done"}, nil
+	})
+	w := visit(r, "POST", "/")
+	if w.Code != 500 || w.Header().Get("Set-Cookie") != "" || w.Header().Get("Location") != "" {
+		t.Fatalf("oversized carry: %d %v", w.Code, w.Header())
+	}
+	faulttest.RefuseLeak(t, w.Body.Bytes(), "private-carry", "inertia.carry_too_large")
+}

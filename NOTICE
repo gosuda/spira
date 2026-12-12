@@ -111,3 +111,54 @@ LoGOs toolchain at version v0.55.1-0.20260731170536-c1d18010be90. The code
 lengths and values come from RFC 7541 Appendix B (IETF).
 Copyright 2014 The Go Authors.
 Licensed under the BSD-3-Clause license.
+
+The Inertia vectors in wire/inertia.jsonl use inputs and expected
+results from the following projects. Each vector names its source
+and records any changes for spira.
+
+Inertia (https://github.com/inertiajs/inertia), release v3.11.0,
+revision f3125577a9e5a5a8bcdecffefc2e6577282f7868.
+Copyright (c) Jonathan Reinink <jonathan@reinink.ca>.
+Licensed under the MIT License.
+Spira adapted packages/core/src/progress-component.ts as
+frontend/src/inertia.css. Its NProgress code is copyright (c)
+2013-2014 Rico Sta. Cruz, under the MIT License
+(https://github.com/rstacruz/nprogress).
+
+Inertia Laravel (https://github.com/inertiajs/inertia-laravel),
+release v3.8.0, revision ee6aa7a7cb0dc384573abec561a96fea4dc64af9.
+Copyright (c) Jonathan Reinink <jonathan@reinink.ca>.
+Licensed under the MIT License.
+
+Inertia Rails (https://github.com/inertiajs/inertia-rails), release
+v3.24.0, revision 5102d8dba738493c51575162666288e6b38057aa.
+Copyright (c) 2025 Bellawatt.
+Licensed under the MIT License.
+
+Laravel Go Framework
+(https://github.com/laravel/go-framework), revision
+b3c6e6af805d1bd6c183a02cc31bcbf7c30a9762.
+Copyright (c) Laravel Holdings Inc.
+Licensed under the MIT License.
+
+Each ships no NOTICE file, so there is no project notice text to
+reproduce.
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation files
+(the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the
+Software, and to permit persons to whom the Software is furnished
+to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

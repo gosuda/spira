@@ -14,6 +14,7 @@ Each exported name MUST be a word that the application author already uses for t
 | `DispatcherServlet`, `@RequestMapping`, `@RequestBody`, `ResponseEntity` | `web.Router`, `web.Route[In]`, `web.Reply` | [web](web.md) |
 | Bean Validation | `validate.Checker` | [validate](validate.md) |
 | Thymeleaf and other template engines | `view` node functions | [view](view.md) |
+| Inertia adapters (`inertia-laravel` and others) | `inertia.Route`, `inertia.Render`, `inertia.App` | [inertia](inertia.md) |
 | `JdbcTemplate`, `JdbcClient`, `@Transactional`, `DataAccessException` | SQL files that sqlc checks, functions that `sqlc-gen-spira` writes, `db.InTx`, plain errors | [db](db.md), [sqlc-gen-spira](sqlc-gen-spira.md) |
 | JPA `EntityManager`, Spring Data repositories | `orm.Session` over generated entity types | [orm](orm.md) |
 | Flyway, Liquibase | `migrate.Apply` over SQL pairs, `migrate.CheckReversible` | [migrate](migrate.md) |
@@ -39,6 +40,7 @@ Each exported name MUST be a word that the application author already uses for t
 - SOAP, Web Flow, Shell, LDAP, Vault, GraphQL, gRPC, HATEOAS and REST Docs. No requirement names them.
 - Modulith. LoGOs package boundaries and the capability check of `logos.toml` do this work.
 - A test client package. The raw form is two lines of `net/http/httptest`.
+- Server-side rendering of Inertia pages. It needs a JavaScript runtime.
 - Oracle. sqlc has no Oracle engine.
 - ClickHouse. It has no transactions for the session.
 - DuckDB. Its driver needs cgo, and the module forbids cgo.

@@ -1,0 +1,422 @@
+package inertia_test
+
+import (
+	"bytes"
+	"comptime"
+	"context"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/validate"
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+)
+
+type visitRequest struct {
+	Method  string            `json:"method"`
+	Target  string            `json:"target"`
+	Headers map[string]string `json:"headers"`
+	Cookies map[string]string `json:"cookies"`
+}
+
+type visitResponse struct {
+	Status  int32             `json:"status"`
+	Headers map[string]string `json:"headers"`
+	Absent  []string          `json:"absent"`
+	Page    jsontext.Value    `json:"page"`
+	Body    string            `json:"body"`
+}
+
+type vector struct {
+	Name     string        `json:"name"`
+	Source   string        `json:"source"`
+	Fixture  string        `json:"fixture"`
+	Request  visitRequest  `json:"request"`
+	Response visitResponse `json:"response"`
+}
+
+func TestInertiaCorpus(t *testing.T) {
+	data, err := os.ReadFile("../wire/inertia.jsonl")
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	for line := range bytes.Lines(data) {
+		var v vector
+		if err := json.Unmarshal(line, &v); err != nil {
+			t.Fatal(err)
+			return
+		}
+		if v.Name == "" || v.Source == "" {
+			t.Fatalf("missing name or upstream source: %s", line)
+		}
+		t.Run(v.Name, func(t *testing.T) {
+			r := web.NewRouter()
+			mountFixture(t, r, v.Fixture, v.Request.Method)
+			w := record(r, v.Request)
+			checkResponse(t, w, v.Response)
+		})
+	}
+	if len(data) == 0 {
+		t.Fatal("empty Inertia corpus")
+	}
+}
+
+func record(r *web.Router, request visitRequest) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(request.Method, request.Target, nil)
+	for name, value := range request.Headers {
+		req.Header.Set(name, value)
+	}
+	for name, value := range request.Cookies {
+		req.AddCookie(&http.Cookie{Name: name, Value: value})
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func checkResponse(t *testing.T, w *httptest.ResponseRecorder, want visitResponse) {
+	t.Helper()
+	if w.Code != int(want.Status) {
+		t.Errorf("status %d, want %d: %s", w.Code, want.Status, w.Body)
+	}
+	h := w.Header()
+	for name, value := range want.Headers {
+		if got := strings.Join(h.Values(name), ", "); got != value {
+			t.Errorf("%s = %q, want %q", name, got, value)
+		}
+	}
+	for _, name := range want.Absent {
+		if h.Values(name) != nil {
+			t.Errorf("unexpected %s: %v", name, h.Values(name))
+		}
+	}
+	for name := range h {
+		if strings.HasPrefix(name, "X-Inertia") || strings.HasPrefix(name, "Precognition") || name == "Location" || name == "Vary" {
+			if _, ok := want.Headers[name]; !ok {
+				t.Errorf("extra protocol header %q", name)
+			}
+		}
+	}
+	if len(want.Page) != 0 {
+		checkJSON(t, w.Body.Bytes(), want.Page)
+	} else if w.Body.String() != want.Body {
+		t.Errorf("body %q, want %q", w.Body.String(), want.Body)
+	}
+}
+
+func checkJSON(t *testing.T, got jsontext.Value, want jsontext.Value) {
+	t.Helper()
+	if err := got.Canonicalize(); err != nil {
+		t.Fatalf("invalid reply %s: %v", got, err)
+	}
+	if err := want.Canonicalize(); err != nil {
+		t.Fatalf("invalid oracle %s: %v", want, err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("reply %s, want %s", got, want)
+	}
+}
+
+func layout(ex *web.Context, component string, mount view.Node) view.Node {
+	return view.Html(view.Head(), view.Body(mount))
+}
+
+func eventLayout(ex *web.Context, component string, mount view.Node) view.Node {
+	return view.Html(view.Head(
+		view.Title(view.T("My app")),
+		view.Link(view.Attr("href", "/css/app.css"), view.Attr("rel", "stylesheet")),
+		view.Script(view.Attr("src", "/js/app.js"), view.Flag("defer")),
+	), view.Body(mount))
+}
+
+type noProps struct{}
+
+type user struct {
+	Name string `json:"name"`
+}
+
+type editProps struct {
+	User user `json:"user"`
+}
+
+type messageProps struct {
+	Message string `json:"message"`
+}
+
+type event struct {
+	ID          int32  `json:"id"`
+	Title       string `json:"title"`
+	Start       string `json:"start_date"`
+	Description string `json:"description"`
+}
+
+type eventProps struct {
+	Event event `json:"event"`
+}
+
+type errorProps struct {
+	Status int32 `json:"status"`
+}
+
+func show[S, P any](app *inertia.App[S], component string, props P) web.Handler {
+	const if !comptime.IsStruct[P]() {
+		comptime.Error("page props must be a struct")
+	}
+	return func(ex *web.Context) (web.Reply, error) {
+		return inertia.Render[S, P](ex, app, inertia.Page[P]{Component: component, Props: props})
+	}
+}
+
+func mountFixture(t *testing.T, r *web.Router, fixture string, method string) {
+	t.Helper()
+	app := &inertia.App[noProps]{Layout: layout}
+	switch fixture {
+	case "non-inertia-json":
+		r.Handle(method, "/", func(ex *web.Context) (web.Reply, error) {
+			return web.Data{Value: map[string]string{"foo": "bar"}}, nil
+		})
+		return
+	case "precognition-empty-form":
+		inertia.Route(r, app, inertia.Target{Method: method, Pattern: "/"}, func(ex *web.Context, in profile) (web.Reply, error) {
+			t.Fatal("Precognition ran the form handler")
+			return nil, nil
+		})
+		return
+	case "shared-app-name", "shared-auth-overridden":
+		mountShared(r, fixture)
+		return
+	case "user-edit-vary":
+		r.Use(varyOnLanguage)
+	}
+	inertia.Handle(r, app, inertia.Target{Method: method, Pattern: "/"}, fixtureHandler(t, app, fixture))
+}
+
+func varyOnLanguage(next web.Handler) web.Handler {
+	return func(ex *web.Context) (web.Reply, error) {
+		ex.ResponseHeader().Add("Vary", "Accept-Language")
+		return next(ex)
+	}
+}
+
+func fixtureHandler(t *testing.T, app *inertia.App[noProps], fixture string) web.Handler {
+	switch fixture {
+	case "event":
+		app.Version = "c32b8e4965f418ad16eaebba1d4e960f"
+		app.Layout = eventLayout
+		return show(app, "Event", eventProps{Event: event{ID: 80, Title: "Birthday party", Start: "2019-06-02", Description: "Come out and celebrate Jonathan's 36th birthday party!"}})
+	case "script-element":
+		return show(app, "SSR/PageWithScriptElement", messageProps{Message: "Hello from script element! Escape </script> and <!--<script>."})
+	case "user-index-empty":
+		return show(app, "User/Index", noProps{})
+	case "optional-version":
+		return show(app, "User/Edit", editProps{User: user{Name: "Jonathan"}})
+	case "version-1234", "version-1.0":
+		app.Version = strings.TrimPrefix(fixture, "version-")
+		return show(app, "User/Edit", noProps{})
+	case "rails-redirect":
+		return redirect("/empty_test", 302)
+	case "query-redirect":
+		return redirect("/foo", 302)
+	case "external-redirect":
+		return redirect("http://external-website.com/some_path", 302)
+	case "fragment-redirect":
+		return redirect("/article#section", 302)
+	case "history-encrypted", "history-clear", "history-preserve-fragment", "validation-errors":
+		app.EncryptHistory = fixture == "history-encrypted"
+		return show(app, "User/Edit", noProps{})
+	case "flash-posts":
+		return show(app, "Posts", noProps{})
+	case "users-scroll":
+		return scrollUsers(app)
+	case "rescued-deferred":
+		return show(app, "TestComponent", rescuedProps{Permissions: inertia.Lazy[string]{When: inertia.Deferred, Rescue: true, Load: failedLoad}})
+	case "inertia-error-page":
+		return func(ex *web.Context) (web.Reply, error) {
+			return inertia.Render(ex, app, inertia.Page[errorProps]{Component: "ErrorPage", Status: 500, Props: errorProps{Status: 500}})
+		}
+	}
+	app.Version = "123"
+	return editFixture(t, app, fixture)
+}
+
+func redirect(target string, status int) web.Handler {
+	return func(ex *web.Context) (web.Reply, error) {
+		return web.Redirect{To: target, Status: status}, nil
+	}
+}
+
+type profile struct {
+	Name  string? `query:"name"`
+	Email string? `query:"email"`
+}
+
+func (p profile) Check() validate.Errors {
+	var errs validate.Errors
+	name := p.Name ?? ""
+	errs.Require(name != "", "name", "required", "The name field is required.")
+	errs.Require(len(name) > 1, "name", "length", "The name is too short.")
+	errs.Require((p.Email ?? "") != "", "email", "required", "The email field is required.")
+	return errs
+}
+
+type partialProps struct {
+	User    user   `json:"user"`
+	Partial string `json:"partial"`
+}
+
+type mergeProps struct {
+	Foo inertia.Value[string] `json:"foo"`
+}
+
+type alwaysProps struct {
+	Data   user                `json:"data"`
+	Errors inertia.Value[user] `json:"errors"`
+}
+
+type optionalProps struct {
+	Users    []string             `json:"users"`
+	Optional inertia.Lazy[string] `json:"optional"`
+}
+
+type deferredProps struct {
+	User user                 `json:"user"`
+	Foo  inertia.Lazy[string] `json:"foo"`
+	Bar  inertia.Lazy[string] `json:"bar"`
+	Baz  inertia.Lazy[string] `json:"baz"`
+}
+
+type rescuedProps struct {
+	Permissions inertia.Lazy[string] `json:"permissions"`
+}
+
+type deepProps struct {
+	User user                  `json:"user"`
+	Foo  inertia.Value[string] `json:"foo"`
+	Bar  inertia.Value[string] `json:"bar"`
+}
+
+type onceProps struct {
+	Foo inertia.Lazy[string] `json:"foo"`
+}
+
+func loadText(value string) func(context.Context) (string, error) {
+	return func(context.Context) (string, error) { return value, nil }
+}
+
+func failedLoad(context.Context) (string, error) {
+	return "", errors.New("private permission failure")
+}
+
+func editFixture(t *testing.T, app *inertia.App[noProps], fixture string) web.Handler {
+	jonathan := user{Name: "Jonathan"}
+	switch fixture {
+	case "user-edit", "user-edit-vary":
+		return show(app, "User/Edit", editProps{User: jonathan})
+	case "user-edit-partial":
+		return show(app, "User/Edit", partialProps{User: jonathan, Partial: "partial-data"})
+	case "user-edit-merge":
+		return show(app, "User/Edit", mergeProps{Foo: inertia.Value[string]{Value: "foo value", Merge: inertia.Append}})
+	case "user-edit-always":
+		return show(app, "User/Edit", alwaysProps{Data: user{Name: "Taylor Otwell"}, Errors: inertia.Value[user]{Value: user{Name: "The email field is required."}, Always: true}})
+	case "users-optional":
+		return show(app, "Users", optionalProps{Users: []string{}, Optional: inertia.Lazy[string]{When: inertia.Optional, Load: loadText("An optional value")}})
+	case "user-edit-deferred":
+		return show(app, "User/Edit", deferredProps{
+			User: jonathan,
+			Foo: inertia.Lazy[string]{Load: loadText("foo value"), When: inertia.Deferred},
+			Bar: inertia.Lazy[string]{Load: loadText("bar value"), When: inertia.Deferred},
+			Baz: inertia.Lazy[string]{Load: loadText("baz value"), When: inertia.Deferred, Group: "custom"},
+		})
+	case "user-edit-path-merge":
+		return show(app, "User/Edit", pathProps{
+			User: jonathan,
+			Foo: inertia.Value[rows]{Value: rows{Data: []row{{ID: 1}, {ID: 2}}}, Merge: inertia.Append, At: "data", MatchOn: []string{"data.id"}},
+			Bar: inertia.Value[nested]{Value: nested{Data: items{Items: []item{{UUID: 1}, {UUID: 2}}}}, Merge: inertia.Prepend, At: "data.items", MatchOn: []string{"data.items.uuid"}},
+		})
+	case "user-edit-deep-merge":
+		return show(app, "User/Edit", deepProps{User: jonathan, Foo: inertia.Value[string]{Value: "foo value", Merge: inertia.Deep}, Bar: inertia.Value[string]{Value: "bar value", Merge: inertia.Deep}})
+	case "user-edit-once", "user-edit-once-fresh":
+		once := inertia.Once{Fresh: fixture == "user-edit-once-fresh"}
+		return show(app, "User/Edit", onceProps{Foo: inertia.Lazy[string]{Load: loadText("bar"), Once: once}})
+	}
+	t.Fatalf("unknown Inertia fixture %q", fixture)
+	return nil
+}
+
+type row struct {
+	ID int32 `json:"id"`
+}
+
+type rows struct {
+	Data []row `json:"data"`
+}
+
+type item struct {
+	UUID int32 `json:"uuid"`
+}
+
+type items struct {
+	Items []item `json:"items"`
+}
+
+type nested struct {
+	Data items `json:"data"`
+}
+
+type pathProps struct {
+	User user                  `json:"user"`
+	Foo  inertia.Value[rows]   `json:"foo"`
+	Bar  inertia.Value[nested] `json:"bar"`
+}
+
+type names struct {
+	Data []string `json:"data"`
+}
+
+type scrollProps struct {
+	Users inertia.Value[names] `json:"users"`
+}
+
+func scrollUsers(app *inertia.App[noProps]) web.Handler {
+	return func(ex *web.Context) (web.Reply, error) {
+		list := names{Data: []string{"Abigail", "Jess"}}
+		scroll := inertia.Scroll{Next: "2", Current: "1"}
+		if ex.Request.URL.Query().Get("page") == "2" {
+			list = names{Data: []string{"Taylor"}}
+			scroll = inertia.Scroll{Previous: "1", Current: "2"}
+		}
+		props := scrollProps{Users: inertia.Value[names]{Value: list, Scroll: scroll}}
+		return inertia.Render(ex, app, inertia.Page[scrollProps]{Component: "Users/Index", Props: props})
+	}
+}
+
+type sharedTitle struct {
+	Name string `json:"app_name"`
+}
+
+type authProps struct {
+	Auth editProps `json:"auth"`
+}
+
+func mountShared(r *web.Router, fixture string) {
+	if fixture == "shared-app-name" {
+		app := &inertia.App[sharedTitle]{Layout: layout, Share: func(*web.Context) (sharedTitle, error) {
+			return sharedTitle{Name: "My App"}, nil
+		}}
+		inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "User/Edit", noProps{}))
+		return
+	}
+	app := &inertia.App[authProps]{Layout: layout, Share: func(*web.Context) (authProps, error) {
+		return authProps{Auth: editProps{User: user{Name: "Shared"}}}, nil
+	}}
+	page := authProps{Auth: editProps{User: user{Name: "Jonathan"}}}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/"}, show(app, "User/Edit", page))
+}

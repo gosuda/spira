@@ -1,0 +1,214 @@
+package protocol
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json/jsontext"
+	"errors"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/gosuda/spira/web"
+)
+
+const cookieName = "__Host-spira-inertia"
+const maxCarry = 4000
+
+type Flag uint8
+
+const (
+	ClearHistory Flag = 1 << iota
+	PreserveFragment
+)
+
+type carry struct {
+	errors map[string]string
+	flash  map[string]jsontext.Value
+	flags  Flag
+}
+
+func SetFlag(ex *web.Context, flag Flag) {
+	if s := web.Get(ex, routeKey); s != nil {
+		s.pending.flags |= flag
+	}
+}
+
+func AddFlash[T any](ex *web.Context, key string, value T) error {
+	s := web.Get(ex, routeKey)
+	if s == nil {
+		return ErrOutsideRoute.Err()
+	}
+	var buf bytes.Buffer
+	Encode(&buf, value)?
+	if s.pending.flash == nil {
+		s.pending.flash = make(map[string]jsontext.Value)
+	}
+	s.pending.flash[key] = buf.Bytes()
+	return nil
+}
+
+func (s *requestState) load(ex *web.Context) {
+	if s.loaded || s.visit.Prefetch {
+		return
+	}
+	s.loaded = true
+	cookie, err := ex.Request.Cookie(cookieName)
+	if err != nil {
+		return
+	}
+	s.received = true
+	old, err := decodeCarry(cookie.Value)
+	if err != nil {
+		slog.Warn("inertia: carry cookie rejected")
+		return
+	}
+	if old.errors != nil {
+		maps.Copy(old.errors, s.pending.errors)
+		s.pending.errors = old.errors
+	}
+	if old.flash != nil {
+		maps.Copy(old.flash, s.pending.flash)
+		s.pending.flash = old.flash
+	}
+	s.pending.flags |= old.flags
+}
+
+func (s *requestState) finish(ex *web.Context) error {
+	if s.visit.Prefetch {
+		return nil
+	}
+	c := http.Cookie{Name: cookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1}
+	if s.rendered {
+		if !s.received {
+			return nil
+		}
+	} else {
+		if len(s.pending.errors) == 0 && len(s.pending.flash) == 0 && s.pending.flags == 0 {
+			return nil
+		}
+		s.load(ex)
+		var out bytes.Buffer
+		out.WriteByte('{')
+		if len(s.pending.errors) != 0 {
+			s.pending.writeErrors(&out, "")
+		}
+		s.pending.writeExtras(&out)
+		out.WriteByte('}')
+		if base64.RawURLEncoding.EncodedLen(out.Len()) > maxCarry {
+			return ErrCarryTooLarge.Err()
+		}
+		c.Value = base64.RawURLEncoding.EncodeToString(out.Bytes())
+		c.MaxAge = 300
+	}
+	ex.ResponseHeader().Add("Set-Cookie", c.String())
+	return nil
+}
+
+func (c *carry) writeErrors(out *bytes.Buffer, bag string) {
+	member(out, "errors")
+	if len(c.errors) == 0 {
+		out.WriteString("{}")
+		return
+	}
+	if bag == "" {
+		stringMap(out, c.errors)
+		return
+	}
+	out.WriteByte('{')
+	member(out, bag)
+	stringMap(out, c.errors)
+	out.WriteByte('}')
+}
+
+func (c *carry) writeExtras(out *bytes.Buffer) {
+	if c.flags & ClearHistory != 0 {
+		member(out, "clearHistory")
+		out.WriteString("true")
+	}
+	if c.flags & PreserveFragment != 0 {
+		member(out, "preserveFragment")
+		out.WriteString("true")
+	}
+	if len(c.flash) != 0 {
+		member(out, "flash")
+		out.WriteByte('{')
+		for _, name := range slices.Sorted(maps.Keys(c.flash)) {
+			member(out, name)
+			out.Write(c.flash[name] ?? nil)
+		}
+		out.WriteByte('}')
+	}
+}
+
+func decodeCarry(encoded string) (carry, error) {
+	if len(encoded) > maxCarry || strings.ContainsAny(encoded, "\r\n") {
+		return carry{}, errors.New("invalid carry encoding")
+	}
+	data := base64.RawURLEncoding.Strict().DecodeString(encoded)?
+	d := jsontext.NewDecoder(bytes.NewReader(data))
+	if d.PeekKind() != '{' {
+		return carry{}, errors.New("expected carry object")
+	}
+	d.ReadToken()?
+	var c carry
+	for d.PeekKind() != '}' {
+		key := d.ReadToken()?
+		switch key.String() {
+		case "errors", "flash":
+			c.readObject(d, key.String())?
+		case "clearHistory":
+			c.readFlag(d, ClearHistory)?
+		case "preserveFragment":
+			c.readFlag(d, PreserveFragment)?
+		default:
+			return carry{}, errors.New("unknown carry member")
+		}
+	}
+	d.ReadToken()?
+	if _, err := d.ReadToken(); err != io.EOF {
+		return carry{}, errors.New("trailing carry data")
+	}
+	return c, nil
+}
+
+func (c *carry) readFlag(d *jsontext.Decoder, flag Flag) error {
+	token := d.ReadToken()?
+	if token.Kind() != 't' {
+		return errors.New("invalid carry flag")
+	}
+	c.flags |= flag
+	return nil
+}
+
+func (c *carry) readObject(d *jsontext.Decoder, name string) error {
+	start := d.ReadToken()?
+	if start.Kind() != '{' {
+		return errors.New("expected object")
+	}
+	if name == "errors" {
+		c.errors = make(map[string]string)
+	} else {
+		c.flash = make(map[string]jsontext.Value)
+	}
+	for d.PeekKind() != '}' {
+		token := d.ReadToken()?
+		key := token.String()
+		if name == "errors" {
+			message := d.ReadToken()?
+			if message.Kind() != '"' {
+				return errors.New("expected field message")
+			}
+			c.errors[key] = message.String()
+		} else {
+			value := d.ReadValue()?
+			b := jsontext.AppendFormat(nil, value, jsontext.EscapeForHTML(true), jsontext.EscapeForJS(true))?
+			c.flash[key] = b
+		}
+	}
+	d.ReadToken()?
+	return nil
+}
