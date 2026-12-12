@@ -192,6 +192,30 @@ func TestSeriesCapFoldsOverflow(t *testing.T) {
 	}
 }
 
+func TestOverflowKeepsExistingSeriesInCreationOrder(t *testing.T) {
+	reg := meter.NewRegistry()
+	counter := reg.Counter("requests", "requests", "id")
+	first := counter.With("z")
+	counter.With("overflow").Add(2)
+	for i := range 997 {
+		counter.With(strconv.Itoa(i)).Add(1)
+	}
+	counter.With("new").Add(5)
+	first.Add(3)
+	counter.With("z").Add(7)
+
+	samples := parseExposition(t, exposition(t, reg))
+	if len(samples) != 999 {
+		t.Fatalf("got %d series, want 999 with the existing overflow label", len(samples))
+	}
+	if s := samples[0]; (s.labels["id"] ?? "") != "z" || s.value != "10" {
+		t.Fatalf("first series = %+v, want z with both updates", s)
+	}
+	if s := samples[1]; (s.labels["id"] ?? "") != "overflow" || s.value != "7" {
+		t.Fatalf("second series = %+v, want overflow with both updates", s)
+	}
+}
+
 func TestHistogramNoLabelsManyBuckets(t *testing.T) {
 	reg := meter.NewRegistry()
 	hist := reg.Histogram("latency", "latency", []float64{0.1, 0.5, 1, 5, 10})

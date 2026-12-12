@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	"logos/maps"
 	"logos/sync"
 )
+
 const maxSeries = 1000
 
 type metricKind int
@@ -157,16 +159,10 @@ type metric struct {
 	labels  []string
 	kind    metricKind
 	buckets []float64
-	state   sync.Locked[metricState]
-}
-
-type metricState struct {
-	byKey map[string]*series
-	order []*series
+	series  sync.Locked[maps.Ordered[string, *series]]
 }
 
 type series struct {
-	idx     int
 	values  []string
 	count   uint64
 	value   float64
@@ -198,34 +194,22 @@ func (m *metric) withKey(values []string) int {
 		panic("meter: metric " + m.name + " has " + strconv.Itoa(len(m.labels)) + " labels, got " + strconv.Itoa(len(values)))
 	}
 	key := m.keyFor(values)
-	idx := -1
-	m.state.WithLock(func(st *metricState) {
-		if st.byKey == nil {
-			st.byKey = map[string]*series{}
-		}
-		if ser, exists := st.byKey[key]; exists {
-			idx = ser.idx
+	var idx int
+	m.series.WithLock(st => {
+		var found bool
+		if idx, found = st.Index(key); found {
 			return
 		}
-		if len(st.order) < maxSeries-1 {
-			ser := newSeries(m, slices.Clone(values))
-			ser.idx = len(st.order)
-			st.order = append(st.order, ser)
-			st.byKey[key] = ser
-			idx = ser.idx
-			return
+		if st.Len() < maxSeries-1 {
+			values = slices.Clone(values)
+		} else {
+			values = m.overflowValues()
+			key = m.keyFor(values)
+			if idx, found = st.Index(key); found {
+				return
+			}
 		}
-		overflowValues := m.overflowValues()
-		overflowKey := m.keyFor(overflowValues)
-		if ser, exists := st.byKey[overflowKey]; exists {
-			idx = ser.idx
-			return
-		}
-		ser := newSeries(m, overflowValues)
-		ser.idx = len(st.order)
-		st.order = append(st.order, ser)
-		st.byKey[overflowKey] = ser
-		idx = ser.idx
+		idx, _ = st.Set(key, newSeries(m, values))
 	})
 	return idx
 }
@@ -247,8 +231,9 @@ func (m *metric) overflowValues() []string {
 }
 
 func (m *metric) update(idx int, f func(*series)) {
-	m.state.WithLock(func(st *metricState) {
-		f(st.order[idx])
+	m.series.WithLock(st => {
+		_, ser := st.At(idx)
+		f(ser)
 	})
 }
 
@@ -350,9 +335,9 @@ func (m *metric) snapshot() *metricSnapshot {
 		kind:    m.kind,
 		buckets: slices.Clone(m.buckets),
 	}
-	m.state.WithLock(func(st *metricState) {
-		out := make([]series, 0, len(st.order))
-		for _, ser := range st.order {
+	m.series.WithLock(st => {
+		out := make([]series, 0, st.Len())
+		for ser := range st.Values() {
 			out = append(out, snapshotSeries(ser))
 		}
 		snap.series = out
