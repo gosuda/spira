@@ -158,6 +158,7 @@ func (s HistogramSeries) Observe(v float64)
 - `TestRejectsLabelNameStartingWithTwoUnderscores` proves that `__name__` is refused.
 - `TestEscapesHelpText` and `TestEscapesLabelValues` prove the two escape rules.
 - `TestDistinctLastLabelSeries` and `TestDistinctLabelSetsDoNotCollide` prove that distinct label sets stay apart.
+- `TestOverflowKeepsExistingSeriesInCreationOrder` checks that overflow reuses its label and preserves earlier series handles and order.
 - `TestLabelCountMismatchPanics` proves the value-count panic.
 - `TestConcurrentAdds` proves that concurrent `Add` calls all count.
 - `TestRejectsDuplicateMetricName` proves the duplicate name panic.
