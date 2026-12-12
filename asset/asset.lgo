@@ -1,6 +1,8 @@
 package asset
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io/fs"
@@ -20,6 +22,7 @@ type manifestChunk struct {
 
 type Manifest struct {
 	chunks    map[string]manifestChunk
+	version   string
 	devOrigin string
 }
 
@@ -40,7 +43,10 @@ func Load(fsys fs.FS, manifestPath string) (*Manifest?, error) {
 	if err := json.Unmarshal(data, &chunks); err != nil {
 		return nil, fmt.Errorf("asset: parse manifest %s: %w", manifestPath, err)
 	}
-	return &Manifest{chunks: chunks}, nil
+	digest := sha256.Sum256(data)
+	var version [32]byte
+	hex.Encode(version[:], digest[:len(version)/2])
+	return &Manifest{chunks: chunks, version: string(version[:])}, nil
 }
 
 var devOrigin = regexp.MustCompile(`^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?$`)
@@ -50,6 +56,10 @@ func Dev(origin string) *Manifest {
 		panic(fmt.Sprintf("asset: dev origin %q is not an http(s) origin", origin))
 	}
 	return &Manifest{devOrigin: origin}
+}
+
+func (m *Manifest) Version() string {
+	return m.version
 }
 
 func (m *Manifest) Tags(entry string) (view.Node, error) {

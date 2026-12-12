@@ -1,0 +1,159 @@
+package inertia_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/http3"
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/internal/http3peer"
+	"github.com/gosuda/spira/web"
+)
+
+func transportPage() *web.Router {
+	r := web.NewRouter()
+	app := &inertia.App[noProps]{Layout: layout, Version: "new"}
+	inertia.Handle(r, app, inertia.Target{Method: "GET", Pattern: "/page"}, show(app, "Users", noProps{}))
+	return r
+}
+
+func TestVisitsOverHTTP2(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	s := &web.Server{Router: transportPage(), H2C: true, ShutdownGrace: 2*time.Second}
+	if err := s.Serve(ctx, listener); err != nil {
+		t.Fatal(errors.Join(err, listener.Close()))
+		return
+	}
+	defer stopTransport(t, s.Stop)
+	protocols := &http.Protocols{}
+	protocols.SetUnencryptedHTTP2(true)
+	tr := &http.Transport{Protocols: protocols}
+	defer tr.CloseIdleConnections()
+	checkTransport(t, tr, "http://"+listener.Addr().String(), 2)
+}
+
+func TestVisitsOverHTTP3(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cert, err := loopbackCertificate()
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert.Leaf)
+	s := &http3.Server{Router: transportPage(), H3: true, ShutdownGrace: 2*time.Second, TLS: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	listener, packet := loopbackPair(t)
+	if err := s.Serve(ctx, listener, packet); err != nil {
+		t.Fatal(errors.Join(err, listener.Close(), packet.Close()))
+		return
+	}
+	defer stopTransport(t, s.Stop)
+	tr := http3peer.NewTransport(&tls.Config{RootCAs: pool})
+	defer func() {
+		if err := tr.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	checkTransport(t, tr, "https://"+packet.LocalAddr().String(), 3)
+}
+
+func loopbackCertificate() (tls.Certificate, error) {
+	key := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)?
+	now := time.Now()
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
+	der := x509.CreateCertificate(rand.Reader, leaf, leaf, &key.PublicKey, key)?
+	parsed := x509.ParseCertificate(der)?
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: parsed}, nil
+}
+
+func loopbackPair(t *testing.T) (net.Listener, net.PacketConn) {
+	t.Helper()
+	for range 8 {
+		packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+			return nil, nil
+		}
+		listener, err := net.Listen("tcp", packet.LocalAddr().String())
+		if err == nil {
+			return listener, packet
+		}
+		if closeErr := packet.Close(); closeErr != nil || !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatal(errors.Join(err, closeErr))
+			return nil, nil
+		}
+	}
+	t.Fatal("no free TCP and UDP port pair")
+	return nil, nil
+}
+
+func stopTransport(t *testing.T, stop func(context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := stop(ctx); err != nil {
+		t.Error(err)
+	}
+}
+
+func checkTransport(t *testing.T, tr http.RoundTripper, origin string, major int) {
+	t.Helper()
+	const target = "/page?sort=name&limit=2"
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, version := range []string{"new", "old"} {
+		req, err := http.NewRequestWithContext(ctx, "GET", origin+target, nil)
+		if err != nil {
+			t.Fatal(err)
+			return
+		}
+		req.Header.Set("X-Inertia", "true")
+		req.Header.Set("X-Inertia-Version", version)
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+			return
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		if err := errors.Join(readErr, resp.Body.Close()); err != nil {
+			t.Fatal(err)
+		}
+		h := resp.Header
+		if resp.ProtoMajor != major || h.Get("Vary") != "X-Inertia" {
+			t.Fatalf("protocol %s, headers %v", resp.Proto, h)
+		}
+		checkTransportReply(t, resp, body, version)
+	}
+}
+
+func checkTransportReply(t *testing.T, resp *http.Response, body []byte, version string) {
+	t.Helper()
+	h := resp.Header
+	if version == "new" {
+		if resp.StatusCode != 200 || h.Get("X-Inertia") != "true" || h.Get("Content-Type") != "application/json" {
+			t.Fatalf("visit: %d %v", resp.StatusCode, h)
+		}
+		checkJSON(t, body, []byte(`{"component":"Users","props":{"errors":{}},"version":"new","url":"/page?sort=name&limit=2"}`))
+	} else if resp.StatusCode != 409 || h.Get("X-Inertia-Location") != "/page?sort=name&limit=2" || h.Get("X-Inertia-Version") != "new" || h.Get("X-Inertia") != "" || len(body) != 0 {
+		t.Fatalf("version conflict: %d %v %s", resp.StatusCode, h, body)
+	}
+}

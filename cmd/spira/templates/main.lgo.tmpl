@@ -10,6 +10,7 @@ import (
 	"github.com/gosuda/spira/asset"
 	"github.com/gosuda/spira/auth"
 	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/inertia"
 	"github.com/gosuda/spira/migrate"
 	"github.com/gosuda/spira/view"
 	"github.com/gosuda/spira/web"
@@ -19,6 +20,7 @@ import (
 	appdb "{{MODULE}}/db"
 	"{{MODULE}}/features/account"
 	"{{MODULE}}/features/home"
+	"{{MODULE}}/features/start"
 )
 
 type application struct {
@@ -53,6 +55,7 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("demo: no asset manifest (run just web or set SPIRA_VITE_ORIGIN)")
 	}
 	tags := manifest.Tags("src/entry.ts")?
+	inertiaTags := manifest.Tags("src/inertia.ts")?
 	r := web.NewRouter()
 	for _, stage := range web.Defaults() {
 		r.Use(stage)
@@ -61,9 +64,17 @@ func run(ctx context.Context) error {
 	sessions := &auth.Sessions{Store: &account.DBStore{DB: pool}, Cookie: "__Host-demo", TTL: 12 * time.Hour}
 	r.Use(auth.Authenticate(sessions.Authenticator()))
 	r.Layout = func(ctx *web.Context, p web.Page) view.Node {
-		return layout(tags, p)
+		return document(tags, p.Title, p.Body)
+	}
+	pages := &inertia.App[start.Shared]{
+		Version: manifest.Version(),
+		Layout: func(ctx *web.Context, component string, mount view.Node) view.Node {
+			return document(inertiaTags, component, mount)
+		},
+		ErrorPage: "Start/Error",
 	}
 	home.Mount(r)
+	start.Mount(r, pages)
 	(&account.Account{DB: pool, Sessions: sessions}).Mount(r)
 	r.Handle("GET", "/assets/", func(ctx *web.Context) (web.Reply, error) {
 		return web.Delegate{To: manifest.Files(os.DirFS("frontend/dist"))}, nil
@@ -102,13 +113,13 @@ func seedDemoUser(ctx context.Context, pool *db.Pool) error {
 	return err
 }
 
-func layout(tags view.Node, p web.Page) view.Node {
+func document(tags view.Node, title string, body view.Node) view.Node {
 	return view.Html(
 		view.Head(
 			view.Meta(view.Attr("charset", "utf-8")),
-			view.Title(view.T(p.Title)),
+			view.Title(view.T(title)),
 			tags,
 		),
-		view.Body(p.Body),
+		view.Body(body),
 	)
 }

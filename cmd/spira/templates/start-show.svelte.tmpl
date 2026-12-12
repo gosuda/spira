@@ -1,0 +1,33 @@
+<script lang="ts">
+	import { page, useForm } from "@inertiajs/svelte";
+
+	let { greeting }: { greeting: string } = $props();
+
+	const form = useForm({
+		name: "",
+	});
+
+	function submit(event: SubmitEvent) {
+		event.preventDefault();
+		form.post("/start");
+	}
+</script>
+
+<svelte:head>
+	<title>Start</title>
+</svelte:head>
+
+<main>
+	<h1>{greeting}</h1>
+	{#if page.flash?.notice}
+		<p role="status">{page.flash.notice}</p>
+	{/if}
+	<form onsubmit={submit}>
+		<label for="name">Name</label>
+		<input id="name" name="name" type="text" bind:value={form.name} />
+		{#if form.errors.name}
+			<p role="alert">{form.errors.name}</p>
+		{/if}
+		<button type="submit" disabled={form.processing}>Save</button>
+	</form>
+</main>

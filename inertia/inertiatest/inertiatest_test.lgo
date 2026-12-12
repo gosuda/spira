@@ -1,0 +1,212 @@
+package inertiatest_test
+
+import (
+	"encoding/json/jsontext"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/inertia/inertiatest"
+)
+
+func expectReadFailure(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	r := &inertiatest.Recorder{}
+	inertiatest.ReadRecorded(r, rec)
+	if !r.Failed {
+		t.Fatalf("invalid reply passed, want failure containing %q", want)
+		return
+	}
+	if !strings.Contains(r.Message, want) {
+		t.Fatalf("failure = %q, want %q", r.Message, want)
+		return
+	}
+}
+
+func TestVisitSetsProtocolHeaders(t *testing.T) {
+	req := inertiatest.Visit(http.MethodPost, "/orders?page=2", inertiatest.Headers{
+		Version:      "v1",
+		Component:    "Orders/Index",
+		Only:         []string{"orders", "totals"},
+		Except:       []string{"filters"},
+		Reset:        []string{"orders"},
+		ErrorBag:     "createOrder",
+		ExceptOnce:   []string{"plans"},
+		Prefetch:     true,
+		Precognition: true,
+		ValidateOnly: []string{"email", "name"},
+	})
+	if req.Method != http.MethodPost {
+		t.Fatalf("method = %q, want POST", req.Method)
+	}
+	if req.URL.RequestURI() != "/orders?page=2" {
+		t.Fatalf("uri = %q, want /orders?page=2", req.URL.RequestURI())
+	}
+	checks := map[string]string{
+		"X-Inertia":                  "true",
+		"X-Requested-With":           "XMLHttpRequest",
+		"Accept":                     "text/html, application/xhtml+xml",
+		"X-Inertia-Version":          "v1",
+		"X-Inertia-Partial-Component": "Orders/Index",
+		"X-Inertia-Partial-Data":     "orders,totals",
+		"X-Inertia-Partial-Except":   "filters",
+		"X-Inertia-Reset":            "orders",
+		"X-Inertia-Error-Bag":        "createOrder",
+		"X-Inertia-Except-Once-Props": "plans",
+		"Purpose":                    "prefetch",
+		"Precognition":               "true",
+		"Precognition-Validate-Only": "email,name",
+	}
+	for k, want := range checks {
+		if got := req.Header.Get(k); got != want {
+			t.Errorf("header %s = %q, want %q", k, got, want)
+		}
+	}
+}
+
+func TestReadJSONVisitAndProp(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "application/json")
+	rec.Header().Set("X-Inertia", "true")
+	rec.Header().Set("Vary", "Accept-Encoding, X-Inertia")
+	rec.Body.WriteString(`{"component":"Orders/Show","props":{"id":42,"title":"Tea","errors":{}},"url":"/orders/42","version":"v1","sharedProps":["auth"],"deferredProps":{"default":["totals"]},"encryptHistory":true}`)
+
+	page := inertiatest.Read(t, rec)
+	if page.Component != "Orders/Show" {
+		t.Fatalf("component = %q, want Orders/Show", page.Component)
+	}
+	if page.URL != "/orders/42" || page.Version != "v1" {
+		t.Fatalf("url=%q version=%q, want /orders/42 v1", page.URL, page.Version)
+	}
+	if !page.EncryptHistory {
+		t.Fatalf("EncryptHistory = false, want true")
+	}
+	if got := inertiatest.Prop[int](t, page, "id"); got != 42 {
+		t.Fatalf("prop id = %d, want 42", got)
+	}
+	if got := inertiatest.Prop[string](t, page, "title"); got != "Tea" {
+		t.Fatalf("prop title = %q, want Tea", got)
+	}
+}
+
+func TestReadFirstVisitHTML(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rec.Header().Set("Vary", "X-Inertia")
+	rec.Body.WriteString(`<!doctype html><html><body><script data-page="app" type="application/json">{"component":"Home/Index","props":{"msg":"a\u003cb","errors":{}},"url":"/","version":"v1"}</script><div id="app"></div></body></html>`)
+
+	page := inertiatest.Read(t, rec)
+	if page.Component != "Home/Index" {
+		t.Fatalf("component = %q, want Home/Index", page.Component)
+	}
+	if got := inertiatest.Prop[string](t, page, "msg"); got != "a<b" {
+		t.Fatalf("prop msg = %q, want a<b", got)
+	}
+}
+
+func TestReadPreservesUnicodeAroundPageScript(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rec.Header().Set("Vary", "X-Inertia")
+	rec.Body.WriteString(`<title>İstanbul</title><SCRIPT data-page="app" type="application/json">{"component":"Home","props":{"city":"İzmir"},"url":"/","version":""}</SCRIPT><div id="app"></div>`)
+
+	page := inertiatest.Read(t, rec)
+	if got := inertiatest.Prop[string](t, page, "city"); got != "İzmir" {
+		t.Fatalf("city = %q, want İzmir", got)
+	}
+}
+
+func TestReadFailsOnMissingVary(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "application/json")
+	rec.Header().Set("X-Inertia", "true")
+	rec.Body.WriteString(`{"component":"Home","props":{},"url":"/","version":""}`)
+	expectReadFailure(t, rec, "Vary")
+}
+
+func TestReadFailsOnMissingXInertiaHeader(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "application/json")
+	rec.Header().Set("Vary", "X-Inertia")
+	rec.Body.WriteString(`{"component":"Home","props":{},"url":"/","version":""}`)
+	expectReadFailure(t, rec, "X-Inertia: true")
+}
+
+func TestReadFailsOnMissingPageScript(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rec.Header().Set("Vary", "X-Inertia")
+	rec.Body.WriteString(`<!doctype html><html><body><div id="app"></div></body></html>`)
+	expectReadFailure(t, rec, "script[data-page]")
+}
+
+func TestReadFailsOnUnescapedAngleBracketInScript(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rec.Header().Set("Vary", "X-Inertia")
+	rec.Body.WriteString(`<!doctype html><html><body><script data-page="app" type="application/json">{"component":"Home","props":{"x":"<tag>"},"url":"/","version":""}</script><div id="app"></div></body></html>`)
+	expectReadFailure(t, rec, "literal '<'")
+}
+
+func TestReadFailsOnMissingOrMismatchedMount(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "missing mount",
+			body: `<!doctype html><html><body><script data-page="app" type="application/json">{"component":"Home","props":{},"url":"/","version":""}</script></body></html>`,
+		},
+		{
+			name: "mismatched mount id",
+			body: `<!doctype html><html><body><script data-page="app" type="application/json">{"component":"Home","props":{},"url":"/","version":""}</script><div id="other"></div></body></html>`,
+		},
+		{
+			name: "mount before script",
+			body: `<!doctype html><html><body><div id="app"></div><script data-page="app" type="application/json">{"component":"Home","props":{},"url":"/","version":""}</script></body></html>`,
+		},
+		{
+			name: "data-id is not id",
+			body: `<script data-page="app" type="application/json">{"component":"Home","props":{}}</script><div data-id="app"></div>`,
+		},
+		{
+			name: "quoted attribute content",
+			body: `<script data-page="app" type="application/json">{"component":"Home","props":{}}</script><div title='example: <main id="app">'></div>`,
+		},
+		{
+			name: "quoted script content",
+			body: `<script data-page="app" type="application/json">{"component":"Home","props":{}}</script><script>const markup = '<div id="app"></div>';</script>`,
+		},
+		{
+			name: "commented mount",
+			body: `<script data-page="app" type="application/json">{"component":"Home","props":{}}</script><!-- <div id="app"></div> -->`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "text/html; charset=utf-8")
+			rec.Header().Set("Vary", "X-Inertia")
+			rec.Body.WriteString(tc.body)
+			expectReadFailure(t, rec, "mount element")
+		})
+	}
+}
+
+func TestPropFailsOnMissingOrWrongType(t *testing.T) {
+	page := inertiatest.Page{
+		Component: "Home",
+		Props:     map[string]jsontext.Value{"count": jsontext.Value(`"not-an-int"`)},
+	}
+	r1 := &inertiatest.Recorder{}
+	inertiatest.PropRecorded[int](r1, page, "missing")
+	if !r1.Failed || !strings.Contains(r1.Message, "not found") {
+		t.Fatalf("missing prop failure = (%v, %q), want not found", r1.Failed, r1.Message)
+	}
+	r2 := &inertiatest.Recorder{}
+	inertiatest.PropRecorded[int](r2, page, "count")
+	if !r2.Failed || !strings.Contains(r2.Message, "decode prop") {
+		t.Fatalf("wrong type prop failure = (%v, %q), want decode prop", r2.Failed, r2.Message)
+	}
+}

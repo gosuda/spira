@@ -149,6 +149,7 @@ func TestLoadReturnsStepsInOrder(t *testing.T) {
 		"0004_create_cart_items",
 		"0005_create_orders",
 		"0006_create_order_lines",
+		"0007_add_order_note",
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("Load returned %d steps, want %d", len(steps), len(want))
@@ -189,8 +190,8 @@ func TestApplyAppliesAndReapplies(t *testing.T) {
 		return
 	}
 	stored := storedNames(t, pool)
-	if len(stored) != 6 {
-		t.Fatalf("stored steps after two Applies = %d, want 6", len(stored))
+	if len(stored) != len(steps) {
+		t.Fatalf("stored steps after two Applies = %d, want %d", len(stored), len(steps))
 		return
 	}
 }

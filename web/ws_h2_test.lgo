@@ -702,7 +702,6 @@ func otherPathFields(addr string) []h2field {
 func postFields(addr string) []h2field {
 	return []h2field{
 		{name: ":method", value: "POST"},
-		{name: ":protocol", value: "websocket"},
 		{name: ":scheme", value: "https"},
 		{name: ":path", value: "/chat"},
 		{name: ":authority", value: addr},

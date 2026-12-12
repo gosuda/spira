@@ -169,7 +169,7 @@ These limits and timeouts apply to the LoGOs backend that `http3.Server` uses.
 - `TestH3TCPClosesSlowBodyWithinReadTimeout` proves that a stalled body read fails and its test handler returns before the client deadline.
 - `TestH3TCPClosesIdleConnectionAfterIdleTimeout` proves that the TCP listener closes an idle keep-alive connection within `IdleTimeout`.
 - `TestH3ServeTimesOutSlowBodyRead` proves that `Serve` applies `ReadTimeout` to the TCP listener when `H3` is on.
-- `TestH3QUICClosesIdleConnectionAfterSettings` observes an idle timeout after sending SETTINGS; it does not identify which endpoint's idle timer fires.
+- `TestH3QUICClosesIdleConnectionAfterSettings` observes an idle timeout after sending SETTINGS; it does not identify which endpoint's idle timer fires. If the client timer fires first, the server connection is open when `Stop` sends GOAWAY, and the absent client does not acknowledge it. The test then accepts a nil error or the `http3.h3_shutdown` fault with the deadline cause.
 - `TestH3QUICMissingSettingsReportsProtocolCode` requires remote `H3_MISSING_SETTINGS` within five seconds plus one second of observation tolerance.
 - `TestH3ServeWithoutH3OpensNoUDP` proves that `Serve` with `H3` false serves TCP from the caller listener without TLS and binds no UDP.
 - `TestH3PublicCapsIncomingUniStreamsAt100` opens 100 peer-visible streams, blocks the 101st, and repeats after three release-and-renew cycles.

@@ -11,6 +11,7 @@ type Manifest struct {
 
 func Load(fsys fs.FS, manifestPath string) (*Manifest?, error)
 func Dev(origin string) *Manifest
+func (m *Manifest) Version() string
 func (m *Manifest) Tags(entry string) (view.Node, error)
 func (m *Manifest) Preload(src string) (view.Node, error)
 func (m *Manifest) Files(fsys fs.FS) http.Handler
@@ -32,6 +33,16 @@ func (m *Manifest) Files(fsys fs.FS) http.Handler
 - A production URL MUST be root-relative.
 - A path that already starts with `/` MUST be kept as given.
 - An unknown entry MUST be an error from `Tags`.
+
+### Version
+
+- The receiver of `Version` MUST come from a successful `Load` or from `Dev`.
+- `Load` MUST compute the SHA-256 digest of the manifest file bytes once.
+- `Version` MUST return the first 32 lowercase hex digits of that digest for a manifest from `Load`.
+- The same file bytes MUST give the same version across process restarts.
+- `Version` MUST return an empty string for a manifest from `Dev`.
+- `Version` MUST return the stored value without memory allocation or file access.
+- If the manifest file is missing, `Load` MUST return an error and no manifest.
 
 ### Dev and files
 
@@ -67,6 +78,9 @@ func (m *Manifest) Files(fsys fs.FS) http.Handler
 - `TestDevRejectsBadOrigins` and `TestDevAcceptsValidOrigins` prove the origin pattern, including `http://[::1]:5173`.
 - `TestPreloadEmitsModulepreloadForKnownKey` and `TestPreloadDevUsesOriginAndSrc` prove the two preload forms.
 - `TestLoadMalformedJSONNamesPath` and `TestLoadMissingFile` prove that both errors name the path.
+- `TestManifestVersionChangesWithManifestBytes` checks the digest across loads, a changed file name, a trailing newline and an empty object.
+- `TestDevManifestVersionIsEmpty` checks the version when there is no build manifest.
+- `TestManifestVersionDoesNotAllocate` checks that getting the version allocates no memory.
 - `TestFilesServesBuildOutputWithCacheHeaders` proves the cache header on a regular file under `/assets/` and its absence elsewhere.
 - `TestFilesTraversalNeverServesOutsideRoot` proves that a path outside the root is not served.
 
@@ -74,3 +88,4 @@ func (m *Manifest) Files(fsys fs.FS) http.Handler
 
 - The package does not run Vite. [frontend](frontend.md) builds the manifest.
 - `Load` reads the file once. A refresh is the caller's job.
+- The version does not hash built files directly. Vite records their content-hashed names in the manifest.

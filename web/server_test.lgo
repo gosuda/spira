@@ -1426,7 +1426,7 @@ func TestServerClosesIdleConnectionAfterIdleTimeout(t *testing.T) {
 			return
 		}
 	}()
-	if _, werr := fmt.Fprintf(conn, "GET /hello HTTP/1.1\r\nHost: %s\r\n\r\n"); werr != nil {
+	if _, werr := fmt.Fprintf(conn, "GET /hello HTTP/1.1\r\nHost: %s\r\n\r\n", addr); werr != nil {
 		t.Fatalf("write request: %v", werr)
 		return
 	}

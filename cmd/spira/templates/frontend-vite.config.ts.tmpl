@@ -5,6 +5,10 @@ import { defineConfig } from "vite";
 import solidPlugin from "vite-plugin-solid";
 
 export default defineConfig({
+	root: fileURLToPath(new URL(".", import.meta.url)),
+	resolve: {
+		dedupe: ["@inertiajs/svelte", "react", "react-dom", "solid-js", "svelte"],
+	},
 	server: {
 		cors: {
 			origin: process.env.SPIRA_ORIGIN ?? "http://localhost:8080",
@@ -19,7 +23,10 @@ export default defineConfig({
 		manifest: true,
 		outDir: "dist",
 		rolldownOptions: {
-			input: fileURLToPath(new URL("./src/entry.ts", import.meta.url)),
+			input: {
+				entry: fileURLToPath(new URL("./src/entry.ts", import.meta.url)),
+				inertia: fileURLToPath(new URL("./src/inertia.ts", import.meta.url)),
+			},
 		},
 	},
 });

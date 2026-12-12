@@ -44,8 +44,16 @@ A change to one side MUST change the other side and the corpus in the same commi
 - The LoGOs tests and the frontend tests MUST read this file.
 - A test MUST NOT keep a copy of a corpus line.
 
+## Inertia corpus
+
+- The file `wire/inertia.jsonl` MUST hold one Inertia vector in each line.
+- Each vector MUST name its upstream source.
+- A vector MUST name changes made for spira in its `adapt` member.
+- `inertia/corpus_test.lgo` and `frontend/test/inertia-corpus.test.ts` MUST read this file.
+
 ## Proof
 
 - `TestWireCorpus` in `view/view_test.lgo` checks the slot and island lines against `view`.
 - `TestWireCorpus` in `live/corpus_test.lgo` checks the event lines against `live`. It fails when the package writes a field that the corpus does not hold.
 - `frontend/test/corpus.test.ts` checks the slot and island lines against the client code.
+- `frontend/test/inertia-corpus.test.ts` sends the Inertia vectors to the official client. It fails when the client takes a different action.

@@ -1,0 +1,133 @@
+package protocol
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/web"
+)
+
+type Route struct {
+	Version string
+	Check   func(*web.Context) error
+	Run     web.Handler
+	Fail    func(*web.Context, int, fault.View) (web.Reply, error)
+}
+
+func Validate(id string, hasLayout bool, hasHandler bool) {
+	if !hasLayout {
+		panic("inertia: App.Layout is nil")
+	}
+	if !hasHandler {
+		panic("inertia: handler is nil")
+	}
+	if !elementID(id) {
+		panic(fmt.Sprintf("inertia: App.ID %q is not a valid element id", id))
+	}
+}
+
+func elementID(id string) bool {
+	for i, c := range id {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' {
+			continue
+		}
+		if i == 0 || c != '_' && c != '-' && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return id != ""
+}
+
+type requestState struct {
+	visit    Visit
+	location string
+	pending  carry
+	loaded   bool
+	received bool
+	rendered bool
+}
+
+type activeRoute struct { *requestState }
+var routeKey = web.NewKey[activeRoute]("inertia.route")
+
+func Serve(ex *web.Context, route Route) (web.Reply, error) {
+	v := ReadVisit(ex.Request.Header)
+	h := ex.ResponseHeader()
+	vary(h, "X-Inertia")
+	if v.Inertia && ex.Request.Method == http.MethodGet && v.Version != route.Version {
+		h.Set("X-Inertia-Location", ex.Request.URL.RequestURI())
+		h.Set("X-Inertia-Version", route.Version)
+		return web.Empty{Status: http.StatusConflict}, nil
+	}
+	if v.Precognition {
+		return route.validate(ex, v.ValidateOnly)
+	}
+	s := &requestState{visit: v}
+	web.Set(ex, routeKey, activeRoute{s})
+	reply := s.run(ex, route)?
+	s.finish(ex)?
+	if redirect, ok := reply.(web.Redirect); ok && v.Inertia {
+		return s.redirect(ex, redirect), nil
+	}
+	return reply, nil
+}
+
+func (s *requestState) run(ex *web.Context, route Route) (web.Reply, error) {
+	reply, err := route.Run(ex)
+	if err == nil {
+		return reply, nil
+	}
+	read := ex.Request.Method == http.MethodGet || ex.Request.Method == http.MethodHead
+	public := fault.Public(err)
+	if s.visit.Inertia && !read && len(public.Fields) != 0 {
+		s.pending.errors = firstMessages(public.Fields, "")
+		return web.Redirect{To: BackTarget(ex.Request)}, nil
+	}
+	if route.Fail == nil || !s.visit.Inertia && !read {
+		return nil, err
+	}
+	status := web.StatusOf(err)
+	if status < 400 || status == 499 {
+		return nil, err
+	}
+	page, renderErr := route.Fail(ex, status, public)
+	if renderErr != nil {
+		return nil, err
+	}
+	if status >= http.StatusInternalServerError {
+		slog.Error("inertia: handler failed", "error", err)
+	}
+	return page, nil
+}
+
+func (r Route) validate(ex *web.Context, only List) (web.Reply, error) {
+	h := ex.ResponseHeader()
+	vary(h, "Precognition")
+	h.Set("Precognition", "true")
+	if r.Check != nil {
+		if err := r.Check(ex); err != nil {
+			fields := fault.Public(err).Fields
+			if len(fields) == 0 {
+				return nil, err
+			}
+			messages := firstMessages(fields, only)
+			if len(messages) != 0 {
+				return web.Data{Status: http.StatusUnprocessableEntity, Value: map[string]map[string]string{"errors": messages}}, nil
+			}
+		}
+	}
+	h.Set("Precognition-Success", "true")
+	return web.Empty{}, nil
+}
+
+func firstMessages(fields []fault.Field, only List) map[string]string {
+	out := make(map[string]string, len(fields))
+	for _, f := range fields {
+		if _, seen := out[f.Name]; !seen && (only == "" || only.Contains(f.Name)) {
+			out[f.Name] = f.Message
+		}
+	}
+	return out
+}

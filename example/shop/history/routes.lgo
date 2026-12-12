@@ -1,0 +1,272 @@
+package history
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gosuda/spira/asset"
+	"github.com/gosuda/spira/auth"
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/example/shop/db/store"
+	"github.com/gosuda/spira/example/shop/layout"
+	"github.com/gosuda/spira/example/shop/orders"
+	"github.com/gosuda/spira/inertia"
+	"github.com/gosuda/spira/validate"
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+)
+
+const (
+	callTimeout = 10 * time.Second
+	pageSize = 10
+)
+
+type routes struct {
+	pool  *db.Pool
+	pages inertia.App[shared]
+}
+
+type shopper struct {
+	ID string `json:"id"`
+}
+
+type shared struct {
+	User      inertia.Lazy[shopper] `json:"user"`
+	CartCount inertia.Lazy[int64]   `json:"cartCount"`
+}
+
+func Mount(r *web.Router, pool *db.Pool, assets *asset.Manifest) error {
+	tags, err := assets.Tags("src/inertia.ts")
+	if err != nil {
+		return fmt.Errorf("history: load entry: %w", err)
+	}
+	h := &routes{pool: pool, pages: inertia.App[shared]{
+		Version: assets.Version(),
+		ErrorPage: "History/Error",
+		Layout: func(_ *web.Context, _ string, mount view.Node) view.Node {
+			return layout.Document(tags, "Order history", mount)
+		},
+	}}
+	h.pages.Share = h.share
+	r.Group("/history", func(g *web.Router) {
+		g.Use(auth.CrossOrigin())
+		g.Use(auth.Require(auth.Authenticated()))
+		inertia.Route(g, &h.pages, inertia.Target{Method: "GET", Pattern: ""}, h.index)
+		inertia.Handle(g, &h.pages, inertia.Target{Method: "GET", Pattern: "/{id}"}, h.show)
+		inertia.Handle(g, &h.pages, inertia.Target{Method: "POST", Pattern: "/{id}/cancel"}, h.cancel)
+		inertia.Route(g, &h.pages, inertia.Target{Method: "POST", Pattern: "/{id}/note"}, h.note)
+		inertia.Handle(g, &h.pages, inertia.Target{Method: "GET", Pattern: "/catalog"}, func(ex *web.Context) (web.Reply, error) {
+			return inertia.Location(ex, "/catalog"), nil
+		})
+	})
+	return nil
+}
+
+func (h *routes) share(ex *web.Context) (shared, error) {
+	p := web.Get(ex, auth.PrincipalKey)
+	if p == nil {
+		return shared{}, auth.ErrInvalidCredentials.Err()
+	}
+	key := p.ID
+	return shared{
+		User: inertia.Lazy[shopper]{Load: func(context.Context) (shopper, error) {
+			return shopper{ID: key}, nil
+		}},
+		CartCount: inertia.Lazy[int64]{Load: func(ctx context.Context) (int64, error) {
+			call, cancel := context.WithTimeout(ctx, callTimeout)
+			defer cancel()
+			count := store.ShopperCartQuantity(call, h.pool, key)?
+			return count ?? 0, nil
+		}},
+	}, nil
+}
+
+func userID(ex *web.Context) (store.UserID, error) {
+	p := web.Get(ex, auth.PrincipalKey)
+	if p == nil {
+		return 0, auth.ErrInvalidCredentials.Err()
+	}
+	uid, err := strconv.ParseInt(p.ID, 10, 64)
+	if err != nil {
+		return 0, auth.ErrInvalidCredentials.Err()
+	}
+	return store.UserID(uid), nil
+}
+
+func orderID(ex *web.Context) (store.OrderID, error) {
+	id, err := strconv.ParseInt(ex.Request.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, orders.ErrUnknownOrder.Err()
+	}
+	return store.OrderID(id), nil
+}
+
+type listInput struct {
+	Cursor int64?  `query:"cursor"`
+	Status string? `query:"status"`
+}
+
+func (in listInput) Check() validate.Errors {
+	var errs validate.Errors
+	status := in.Status ?? ""
+	errs.Require(status == "" || status == "open" || status == "cancelled", "status", "known", "Select an order status.")
+	errs.Require((in.Cursor ?? 1) > 0, "cursor", "positive", "Choose a valid page.")
+	return errs
+}
+
+type order struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Total  string `json:"total"`
+	Placed string `json:"placed"`
+}
+
+type orderPage struct {
+	Data []order `json:"data"`
+}
+
+type totals struct {
+	Count  int64  `json:"count"`
+	Amount string `json:"amount"`
+}
+
+type filters struct {
+	Status string `json:"status"`
+}
+
+type indexProps struct {
+	Orders  inertia.Value[orderPage] `json:"orders"`
+	Totals  inertia.Lazy[totals]     `json:"totals"`
+	Filters filters                  `json:"filters"`
+}
+
+func (h *routes) index(ex *web.Context, in listInput) (web.Reply, error) {
+	user := userID(ex)?
+	status := in.Status ?? ""
+	pattern := status
+	if pattern == "" {
+		pattern = "%"
+	}
+	call, cancel := context.WithTimeout(ex.Ctx(), callTimeout)
+	defer cancel()
+	rows := store.ListOrderHistory(call, h.pool, store.ListOrderHistoryArgs{
+		UserID: user, Status: pattern, ID: store.OrderID(in.Cursor ?? math.MaxInt64), Limit: pageSize + 1,
+	})?
+	scroll := inertia.Scroll{PageName: "cursor"}
+	if len(rows) > pageSize {
+		scroll.Next = $"{int64(rows[pageSize].ID)}"
+		rows = rows[:pageSize]
+	}
+	data := make([]order, len(rows))
+	for i, row := range rows {
+		data[i] = order{ID: $"{int64(row.ID)}", Status: row.Status, Total: layout.FormatPrice(row.Total), Placed: row.CreatedAt.Format(time.DateOnly)}
+	}
+	if len(data) > 0 {
+		scroll.Current = data[0].ID
+	}
+	loadTotals := func(ctx context.Context) (totals, error) {
+		query, stop := context.WithTimeout(ctx, callTimeout)
+		defer stop()
+		result := store.OrderTotals(query, h.pool, user, pattern)?
+		row := result ?? store.OrderTotalsRow{}
+		return totals{Count: row.Count, Amount: layout.FormatPrice(row.Amount)}, nil
+	}
+	return inertia.Render(ex, &h.pages, inertia.Page[indexProps]{Component: "History/Index", Props: indexProps{
+		Orders: inertia.Value[orderPage]{Value: orderPage{Data: data}, Scroll: scroll},
+		Totals: inertia.Lazy[totals]{When: inertia.Deferred, Load: loadTotals},
+		Filters: filters{Status: status},
+	}})
+}
+
+type line struct {
+	ID       string `json:"id"`
+	Product  string `json:"product"`
+	Quantity int64  `json:"quantity"`
+	Price    string `json:"price"`
+}
+
+type orderLines struct {
+	Data []line `json:"data"`
+}
+
+type showProps struct {
+	Order   order                `json:"order"`
+	Lines   orderLines           `json:"lines"`
+	Note    string               `json:"note"`
+	Receipt inertia.Lazy[string] `json:"receipt"`
+}
+
+func (h *routes) show(ex *web.Context) (web.Reply, error) {
+	user := userID(ex)?
+	id := orderID(ex)?
+	call, cancel := context.WithTimeout(ex.Ctx(), callTimeout)
+	defer cancel()
+	row := store.GetOrder(call, h.pool, id)?
+	if row == nil {
+		return nil, orders.ErrUnknownOrder.Err()
+	}
+	if row.UserID != user {
+		return nil, orders.ErrUnknownOrder.Err()
+	}
+	sale := order{ID: $"{int64(id)}", Status: row.Status, Total: layout.FormatPrice(row.Total), Placed: row.CreatedAt.Format(time.DateOnly)}
+	items := store.ListOrderLines(call, h.pool, id)?
+	lines := make([]line, len(items))
+	for i, item := range items {
+		lines[i] = line{ID: $"{int64(item.ID)}", Product: item.ProductName, Quantity: item.Quantity, Price: layout.FormatPrice(item.UnitPrice)}
+	}
+	receipt := func(context.Context) (string, error) {
+		var text strings.Builder
+		text.WriteString($"Order #{sale.ID} · {sale.Placed}\n")
+		for _, item := range lines {
+			text.WriteString($"{item.Quantity} × {item.Product} at {item.Price}\n")
+		}
+		text.WriteString("Total: "+sale.Total)
+		return text.String(), nil
+	}
+	return inertia.Render(ex, &h.pages, inertia.Page[showProps]{Component: "History/Show", Props: showProps{
+		Order: sale, Lines: orderLines{Data: lines}, Note: row.Note,
+		Receipt: inertia.Lazy[string]{When: inertia.Optional, Load: receipt},
+	}})
+}
+
+func (h *routes) cancel(ex *web.Context) (web.Reply, error) {
+	user := userID(ex)?
+	id := orderID(ex)?
+	call, cancel := context.WithTimeout(ex.Ctx(), callTimeout)
+	defer cancel()
+	orders.Cancel(call, h.pool, id, user)?
+	inertia.Flash(ex, "notice", "Order cancelled.")?
+	return web.Redirect{To: $"/history/{int64(id)}"}, nil
+}
+
+type noteBody struct {
+	Note string `json:"note"`
+}
+
+type noteInput struct {
+	Body noteBody `body:"json"`
+}
+
+func (in noteInput) Check() validate.Errors {
+	var errs validate.Errors
+	n := utf8.RuneCountInString(strings.TrimSpace(in.Body.Note))
+	errs.Require(n >= 3 && n <= 500, "note", "length", "Enter a note of 3 to 500 characters.")
+	return errs
+}
+
+func (h *routes) note(ex *web.Context, in noteInput) (web.Reply, error) {
+	user := userID(ex)?
+	id := orderID(ex)?
+	call, cancel := context.WithTimeout(ex.Ctx(), callTimeout)
+	defer cancel()
+	changed := store.SaveOrderNote(call, h.pool, store.SaveOrderNoteArgs{Note: strings.TrimSpace(in.Body.Note), ID: id, UserID: user})?
+	if changed == 0 {
+		return nil, orders.ErrUnknownOrder.Err()
+	}
+	return web.Redirect{To: $"/history/{int64(id)}"}, nil
+}
