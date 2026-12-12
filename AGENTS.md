@@ -12,7 +12,7 @@ spira is a behavioral rewrite of the Spring ecosystem in LoGOs (`.lgo` files). I
 
 ## Toolchain environment
 
-The toolchain is a LoGOs worktree, not the system Go: `release-branch.go1.27` at `efbbc0403f` plus the base repairs of gosuda/LoGOs#294 (worktree head `340de82` on 2026-11-25). That head holds every fix this repository needs: the comptime packages (#102), `just eject` (#103, #118, #123, and the #294 repairs that resolve the test imports of variant roots, leave a bare option's nil check alone in comptime instances, and rewrite `EnableHTTP2ExtendedConnect` for stock Go), `resilience` (#109), interpolated text that holds a quote, a backquote or `//` (#119), the JSON options of the caller on static structs (#135), and the race detector under the cgo ban (#136). #116 rejects an exported comptime generic that names an unexported identifier of its package, so such a generic calls only exported names. After gosuda/LoGOs#294 merges, move the worktree to the base tip. Every command needs:
+The toolchain is a LoGOs worktree, not the system Go. The file `.github/logos-revision` holds the revision of `gosuda/LoGOs` on `release-branch.go1.27` that this repository builds on. Build that revision with src/make.bash. Set LOGOS_ROOT to the resulting worktree before running just gate. The worktree can also hold repair commits from the finding protocol that are not merged yet. When a repair merges, move the revision file to the merge commit. #116 rejects an exported comptime generic that names an unexported identifier of its package, so such a generic calls only exported names. Every command needs:
 
 ```sh
 export GOROOT=/home/alpha/repos-devtool/LoGOs/.outline/worktree/spira-toolchain-tip PATH="$GOROOT/bin:$PATH" GOTOOLCHAIN=local

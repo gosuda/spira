@@ -5,7 +5,10 @@ export GOROOT := logos_root
 export GOTOOLCHAIN := "local"
 export PATH := logos_root / "bin" + ":" + env_var("PATH")
 
-gate: sql-check build lint test web slop
+gate: toolchain sql-check build lint test web slop
+
+toolchain:
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "{{logos_root}}" merge-base --is-ancestor "$(cat .github/logos-revision)" HEAD
 
 build:
     logos build ./...
