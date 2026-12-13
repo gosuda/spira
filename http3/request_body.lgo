@@ -32,8 +32,8 @@ type h3RequestBodyReader struct {
 	terminalErr            error
 }
 
-func newH3RequestBodyReader(reader *bufio.Reader, trailers http.Header, limits h3RequestBodyLimits) *h3RequestBodyReader {
-	return &h3RequestBodyReader{
+func newH3RequestBodyReader(reader *bufio.Reader, trailers http.Header, limits h3RequestBodyLimits) h3RequestBodyReader {
+	return h3RequestBodyReader{
 		reader:                 reader,
 		trailers:               trailers,
 		maxTrailerBytes:        limits.maxTrailerBytes,

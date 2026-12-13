@@ -1,0 +1,147 @@
+package http3_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/http3"
+	"github.com/gosuda/spira/internal/http3peer"
+	"github.com/quic-go/qpack"
+	"github.com/quic-go/quic-go"
+)
+
+func BenchmarkH3StreamBodyConstruction(b *testing.B) {
+	ctx, cancel := context.WithTimeout(b.Context(), 2*time.Minute)
+	defer cancel()
+	if err := benchmarkH3StreamBody(ctx, b); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func benchmarkH3StreamBody(ctx context.Context, b *testing.B) error {
+	serverTLS, clientTLS := h3ControlTestTLS()?
+	listener := quic.ListenAddr("127.0.0.1:0", serverTLS, &quic.Config{RequireStreamCreditRelease: true})?
+	defer listener.Close()?
+	client := quic.DialAddr(ctx, listener.Addr().String(), clientTLS, &quic.Config{})?
+	defer client.CloseWithError(0, "")?
+	server := listener.Accept(ctx)?
+	defer server.CloseWithError(0, "")?
+	deadline, _ := ctx.Deadline()
+	var block bytes.Buffer
+	encoder := qpack.NewEncoder(&block)
+	for _, field := range h3TestRequestFields() {
+		encoder.WriteField(field)?
+	}
+	encoder.Close()?
+	head := http3.AppendH3FrameHeaderForTest(nil, 1, uint64(block.Len()))
+	wire := append(head, block.Bytes()...)
+	var body io.ReadCloser
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body = r.Body
+		b.StopTimer()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	cfg := http3.H3RequestStreamConfigForTest{Handler: handler}
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		request := client.OpenStreamSync(ctx)?
+		request.SetDeadline(deadline)?
+		request.Write(wire)?
+		request.Close()?
+		stream := server.AcceptStream(ctx)?
+		stream.SetDeadline(deadline)?
+		body = nil
+		b.StartTimer()
+		http3.ServeH3RequestStreamForTest(ctx, server, stream, cfg)
+		if body == nil {
+			return errors.New("HTTP/3 handler did not receive a request body")
+		}
+		io.Copy(io.Discard, request)?
+		b.StartTimer()
+	}
+	return nil
+}
+
+const admissionConnections = 32
+
+type admissionPeer struct {
+	client http.RoundTripper
+	req    *http.Request
+}
+
+func admissionGET(client http.RoundTripper, req *http.Request) error {
+	resp := client.RoundTrip(req)?
+	defer resp.Body.Close()?
+	if resp.StatusCode != http.StatusNoContent || resp.ProtoMajor != 3 {
+		return errors.New("expected an HTTP/3 204 response")
+	}
+	io.Copy(io.Discard, resp.Body)?
+	return nil
+}
+
+func admissionBatch(ctx context.Context, peers []admissionPeer) error {
+	go group (ctx, limit = admissionConnections) {
+		for _, peer := range peers {
+			go admissionGET(peer.client, peer.req)
+		}
+	}
+	return nil
+}
+
+func benchmarkParallelAdmission(ctx context.Context, b *testing.B) error {
+	serverTLS, clientTLS := h3ControlTestTLS()?
+	pc := net.ListenPacket("udp4", "127.0.0.1:0")?
+	defer pc.Close()?
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := http3.NewOwnedH3ServerForTest(handler, serverTLS)
+	serve := func() error {
+		err := server.Serve(pc)
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+	drive := func(ctx context.Context) error {
+		defer server.Close()?
+		url := "https://" + pc.LocalAddr().String() + "/"
+		peers := make([]admissionPeer, 0, admissionConnections)
+		for range admissionConnections {
+			req := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)?
+			transport := http3peer.NewTransport(clientTLS)
+			peers = append(peers, admissionPeer{client: transport, req: req})
+			b.Cleanup(func() {
+				if err := transport.Close(); err != nil {
+					b.Error(err)
+				}
+			})
+		}
+		admissionBatch(ctx, peers)?
+		b.ReportAllocs()
+		for b.Loop() {
+			admissionBatch(ctx, peers)?
+		}
+		return nil
+	}
+	go group (ctx) {
+		go serve()
+		drive(ctx)?
+	}
+	return nil
+}
+
+func BenchmarkParallelAdmission(b *testing.B) {
+	ctx, cancel := context.WithTimeout(b.Context(), 2*time.Minute)
+	defer cancel()
+	if err := benchmarkParallelAdmission(ctx, b); err != nil {
+		b.Fatal(err)
+	}
+}

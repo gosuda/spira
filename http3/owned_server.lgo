@@ -61,7 +61,7 @@ type h3OwnedAdmission struct {
 type h3OwnedConn struct {
 	conn          *quic.Conn
 	run           *h3OwnedRun
-	nextRequestID quic.StreamID
+	nextRequestID sync.Locked[quic.StreamID]
 }
 
 func newH3OwnedServer(handler http.Handler, config *tls.Config?) *h3OwnedServer {
@@ -384,7 +384,7 @@ func (c *h3OwnedConn) sendGoAway(ctx context.Context, control *h3Control) error 
 	case <-c.run.acceptCtx.Done():
 	}
 	var firstRejected quic.StreamID
-	c.run.admission.WithLock(func(_ *h3OwnedAdmission) { firstRejected = c.nextRequestID })
+	c.nextRequestID.WithLock(func(next *quic.StreamID) { firstRejected = *next })
 	err := control.sendGoAway(ctx, firstRejected)
 	if c.conn.Context().Err() != nil {
 		return nil
@@ -397,10 +397,10 @@ func (c *h3OwnedConn) sendGoAway(ctx context.Context, control *h3Control) error 
 
 func (c *h3OwnedConn) admitRequest(id quic.StreamID) bool {
 	admitted := false
-	c.run.admission.WithLock(func(_ *h3OwnedAdmission) {
+	c.nextRequestID.WithLock(func(next *quic.StreamID) {
 		// Reserve the last wire ID so the next ID always fits in a GOAWAY frame.
 		if c.run.acceptCtx.Err() == nil && id < h3LastClientBidiID {
-			c.nextRequestID = id + 4
+			*next = id + 4
 			admitted = true
 		}
 	})
