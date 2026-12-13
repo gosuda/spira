@@ -2119,7 +2119,8 @@ func TestStreamOfAStalledProviderEndsAtTheIdleBound(t *testing.T) {
 
 func TestStreamRetriesWhenTheFirstAttemptHangs(t *testing.T) {
 	var calls atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
 			time.Sleep(2 * time.Second)
 			return
@@ -2131,7 +2132,8 @@ func TestStreamRetriesWhenTheFirstAttemptHangs(t *testing.T) {
 		if _, err := io.WriteString(w, "event: message_stop\n"+`data: {"type": "message_stop"}`+"\n\n"); err != nil {
 			return
 		}
-	}))
+	})
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
 	c.Policy = resilience.Policy{Timeout: 500 * time.Millisecond, Retry: resilience.Retry{Attempts: 2, Base: time.Millisecond, Max: 2 * time.Millisecond}}
