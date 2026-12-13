@@ -40,7 +40,7 @@ func (c *stmtCache) acquire(query string) (*sql.Stmt?, bool) {
 	var hit *sql.Stmt?
 	var found bool
 	c.state.WithLock(s => {
-		for i := range s.count {
+		for i := s.count - 1; i >= 0; i-- {
 			if s.entries[i].query == query {
 				s.entries[i].holders++
 				hit = s.entries[i].stmt
@@ -64,7 +64,7 @@ func (c *stmtCache) acquire(query string) (*sql.Stmt?, bool) {
 func (c *stmtCache) release(query string) {
 	var unheld *sql.Stmt?
 	c.state.WithLock(s => {
-		for i := range s.count {
+		for i := s.count - 1; i >= 0; i-- {
 			if s.entries[i].query == query {
 				s.entries[i].holders--
 				return
@@ -192,6 +192,9 @@ func (c *stmtCache) closeStmts() error {
 }
 
 func moveToMRU(s *stmtLRU, i int) {
+	if i == s.count-1 {
+		return
+	}
 	entry := s.entries[i]
 	copy(s.entries[i:s.count-1], s.entries[i+1:s.count])
 	s.entries[s.count-1] = entry

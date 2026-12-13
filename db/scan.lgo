@@ -39,10 +39,25 @@ func Query[T any](ctx context.Context, q Querier, query string, args ...any) ([]
 	}
 	var out []T
 	CheckScan(cols, plan)?
+	var row, zero T
+	var dests []any
 	for rows.Next() {
-		var row T
-		ScanRow[T](&row, rows, plan)?
+		if dests == nil {
+			dests = make([]any, 0, plan.Count)
+			const if comptime.IsStruct[T]() {
+				ScanFields[T](&row, plan.Type, &dests)?
+			} else {
+				ScanField[T](&row, plan.Type, &dests)?
+			}
+		}
+		if err := rows.Scan(dests...); err != nil {
+			if fault.Of(err) != nil {
+				return nil, err
+			}
+			return nil, ClassifyDriverError(SQLite{}, err)
+		}
 		out = append(out, row)
+		row = zero
 	}
 	if err := rows.Err(); err != nil {
 		return nil, ClassifyDriverError(SQLite{}, fmt.Errorf("db: scan %s: %w", plan.Type, err))

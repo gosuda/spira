@@ -606,25 +606,22 @@ func Exec(ctx context.Context, q Querier, query string, args ...any) (sql.Result
 }
 
 func In(query string, name string, count int) string {
-	expanded := strings.Replace(query, marker(name), replacement(count), 1)
-	return skipCache + expanded
-}
-
-func marker(name string) string {
-	return "/*SLICE:" + name + "*/?"
-}
-
-func replacement(count int) string {
+	before, after, found := strings.Cut(query, "/*SLICE:"+name+"*/?")
+	if !found {
+		return skipCache + query
+	}
 	if count <= 0 {
-		return "NULL"
+		return skipCache + before + "NULL" + after
 	}
 	var b strings.Builder
-	for i := range count {
-		if i > 0 {
-			b.WriteString(",")
-		}
-		b.WriteString("?")
+	b.Grow(len(skipCache) + len(before) + 2*count - 1 + len(after))
+	b.WriteString(skipCache)
+	b.WriteString(before)
+	b.WriteByte('?')
+	for range count - 1 {
+		b.WriteString(",?")
 	}
+	b.WriteString(after)
 	return b.String()
 }
 
