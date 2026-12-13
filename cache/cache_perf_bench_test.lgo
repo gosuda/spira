@@ -1,0 +1,40 @@
+package cache_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/gosuda/spira/cache"
+)
+
+func BenchmarkLoadWarmHit(b *testing.B) {
+	ctx := b.Context()
+	c := cache.NewMemory[string, int](1, 0)
+	c.Put("k", 7)
+	load := func(context.Context) (int, error) { return 0, nil }
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := cache.Load(ctx, c, "k", load)
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		if got != 7 {
+			b.Fatalf("Load = %d, want cached value 7", got)
+		}
+	}
+}
+
+func BenchmarkPutOverwrite(b *testing.B) {
+	c := cache.NewMemory[string, int](1, 0)
+	c.Put("k", 0)
+	n := 0
+	b.ReportAllocs()
+	for b.Loop() {
+		n++
+		c.Put("k", n)
+	}
+	if got := c.Get("k") ?? -1; got != n {
+		b.Fatalf("Get = %d, want last overwrite %d", got, n)
+	}
+}

@@ -88,12 +88,18 @@ func (s *store[K, V]) drop(k K) {
 	}
 }
 
-func (s *store[K, V]) insert(it *item[K, V]) {
-	if it.key != it.key {
+func (s *store[K, V]) insert(k K, v V, at time.Time) {
+	if k != k {
 		return
 	}
-	s.drop(it.key)
-	s.entries[it.key] = s.order.PushFront(it)
+	if el, ok := s.entries[k]; ok {
+		it := el.Value.(*item[K, V])
+		it.key, it.val, it.at = k, v, at
+		s.entries[k] = el
+		s.order.MoveToFront(el)
+		return
+	}
+	s.entries[k] = s.order.PushFront(&item[K, V]{key: k, val: v, at: at})
 	for s.order.Len() > s.capacity {
 		oldest := s.order.Back()
 		if oldest == nil {
@@ -113,7 +119,7 @@ func (s *store[K, V]) supersede(k K) {
 func (c *Memory[K, V]) Put(k K, v V) {
 	c.store.WithLock(func(s *store[K, V]) {
 		s.supersede(k)
-		s.insert(&item[K, V]{key: k, val: v, at: c.Now()})
+		s.insert(k, v, c.Now())
 	})
 }
 
@@ -129,9 +135,7 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 		return load(ctx)
 	}
 	for {
-		nf := &flight[K, V]{}
-		lead := false
-		hit := false
+		var leader *flight[K, V]?
 		var ch chan outcome[V]
 		var out outcome[V]
 		c.store.WithLock(func(s *store[K, V]) {
@@ -141,7 +145,6 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 				if !c.expired(it.at) {
 					s.order.MoveToFront(el)
 					out = outcome[V]{ok: true, value: it.val}
-					hit = true
 					return
 				}
 				s.order.Remove(el)
@@ -152,20 +155,20 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 				fl.waiters = append(fl.waiters, ch)
 				return
 			}
-			s.flights[k] = nf
-			lead = true
+			fl := &flight[K, V]{}
+			s.flights[k] = fl
+			leader = fl
 		})
-		if hit {
+		if out.ok {
 			return c.finish(out)
 		}
-		if !lead {
-			w, again := c.wait(ctx, ch)
-			if again {
-				continue
-			}
+		if fl := leader; fl != nil {
+			return c.runLoad(ctx, k, fl, load)
+		}
+		w, again := c.wait(ctx, ch)
+		if !again {
 			return c.finish(w)
 		}
-		return c.runLoad(ctx, k, nf, load)
 	}
 }
 
@@ -206,7 +209,7 @@ func (c *Memory[K, V]) runLoad(ctx context.Context, k K, f *flight[K, V], load f
 	c.store.WithLock(func(s *store[K, V]) {
 		delete(s.flights, k)
 		if err == nil && !f.superseded {
-			s.insert(&item[K, V]{key: k, val: v, at: c.Now()})
+			s.insert(k, v, c.Now())
 		}
 	})
 	for _, w := range f.waiters {
