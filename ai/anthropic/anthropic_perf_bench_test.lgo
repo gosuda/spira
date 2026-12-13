@@ -1,0 +1,45 @@
+package anthropic_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/ai"
+)
+
+func BenchmarkAnthropicMultilineEvents(b *testing.B) {
+	const pair = `data: {"type":"content_block_delta","index":0,
+data: "delta":{"type":"text_delta","text":"ab"}}
+
+data: {"type":"content_block_delta","index":0,
+data: "delta":{"type":"text_delta","text":"c"}}
+
+`
+	body := strings.Repeat(pair, 500) + "event: message_stop\n\n"
+	want := strings.Repeat("abc", 500)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if _, err := io.WriteString(w, body); err != nil {
+			b.Errorf("write stream: %v", err)
+		}
+	}))
+	defer srv.Close()
+	c := testClient(srv)
+	b.ReportAllocs()
+	for b.Loop() {
+		reply, err := ai.Collect(c.Stream(b.Context(), ai.Request{}))
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		if len(reply.Message.Parts) != 1 {
+			b.Fatalf("got %d parts, want one", len(reply.Message.Parts))
+		}
+		if text, ok := reply.Message.Parts[0].(ai.Text); !ok || text.Text != want {
+			b.Fatal("incorrect text from 1000 multiline events")
+		}
+	}
+}

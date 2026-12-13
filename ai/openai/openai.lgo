@@ -473,11 +473,11 @@ func (s *streamState) note(chunk *wireChunk) {
 
 func (s *streamState) noteCall(call wireDeltaCall) {
 	index := int(call.Index)
-	fresh := &pendingCall{}
-	pending := s.byIndex[index] ?? fresh
-	if pending == fresh {
-		s.byIndex[index] = fresh
-		s.calls = append(s.calls, fresh)
+	pending, ok := s.byIndex[index]
+	if !ok {
+		pending = &pendingCall{}
+		s.byIndex[index] = pending
+		s.calls = append(s.calls, pending)
 	}
 	if call.ID != "" {
 		pending.id = call.ID
@@ -517,7 +517,7 @@ func streamEvents(ctx context.Context, lines *bounded.Lines, touch func()) iter.
 			return
 		}
 		touch()
-		if text := strings.TrimSpace(line); text != "" {
+		if text := bytes.TrimSpace(line); len(text) != 0 {
 			for chunk, cerr := range eventLine(text, state) {
 				yield chunk, cerr
 			}
@@ -565,12 +565,13 @@ func endOfStream(state *streamState) iter.Seq2[ai.Chunk, error] {
 	yield ai.Chunk{}, ErrProviderStreamCut.Err()
 }
 
-func eventLine(text string, state *streamState) iter.Seq2[ai.Chunk, error] {
-	if !strings.HasPrefix(text, "data:") {
+func eventLine(text []byte, state *streamState) iter.Seq2[ai.Chunk, error] {
+	value, ok := bytes.CutPrefix(text, []byte("data:"))
+	if !ok {
 		return
 	}
-	data := strings.TrimSpace(strings.TrimPrefix(text, "data:"))
-	if data == "[DONE]" {
+	data := bytes.TrimSpace(value)
+	if bytes.Equal(data, []byte("[DONE]")) {
 		state.done = true
 		for chunk, err := range state.flushCalls() {
 			yield chunk, err
@@ -578,7 +579,7 @@ func eventLine(text string, state *streamState) iter.Seq2[ai.Chunk, error] {
 		return
 	}
 	var chunk wireChunk
-	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+	if err := json.Unmarshal(data, &chunk); err != nil {
 		yield ai.Chunk{}, ErrProviderStreamCut.Wrap(fmt.Errorf("decode stream event: %w", err))
 		return
 	}

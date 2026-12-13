@@ -38,7 +38,7 @@ func drain(lines *bounded.Lines, most int) drained {
 			out.err = err
 			return out
 		}
-		out.lines = append(out.lines, line)
+		out.lines = append(out.lines, string(line))
 	}
 	return out
 }
