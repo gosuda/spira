@@ -2,6 +2,7 @@ logos_root := env_var_or_default("LOGOS_ROOT", "/home/alpha/repos-devtool/LoGOs/
 upstream_go := env_var_or_default("UPSTREAM_GO", "/home/linuxbrew/.linuxbrew/bin/go")
 
 export GOROOT := logos_root
+export GOCACHE := env_var_or_default("GOCACHE", cache_directory() / "spira" / "go-build")
 export GOTOOLCHAIN := "local"
 export PATH := logos_root / "bin" + ":" + env_var("PATH")
 
