@@ -1,0 +1,57 @@
+package meter_test
+
+import (
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/meter"
+	"github.com/gosuda/spira/web"
+)
+
+func BenchmarkHTTPWarmLabels(b *testing.B) {
+	reg := meter.NewRegistry()
+	handle := meter.HTTP(reg)(func(ctx *web.Context) (web.Reply, error) {
+		return nil, nil
+	})
+	r := web.NewRouter()
+	r.Handle("GET", "/users/{id}", func(ctx *web.Context) (web.Reply, error) {
+		_ = handle(ctx)?
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = handle(ctx)?
+		}
+		return web.Empty{}, nil
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/users/42", nil))
+	rec := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	text := rec.Body.String()
+	suffix := `{method="GET",route="GET /users/{id}",status="2xx"} ` + strconv.Itoa(b.N+1) + "\n"
+	for _, name := range []string{"http_requests_total", "http_request_duration_seconds_count"} {
+		if !strings.Contains(text, name+suffix) {
+			b.Fatalf("missing sample %s%s", name, suffix)
+		}
+	}
+}
+
+func BenchmarkSnapshot999(b *testing.B) {
+	reg := meter.NewRegistry()
+	counter := reg.Counter("requests_total", "Requests", "method", "route", "status")
+	for i := range 999 {
+		counter.With("GET", "/route/"+strconv.Itoa(i), "2xx").Add(1)
+	}
+	handler := reg.Handler()
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	b.ReportAllocs()
+	for b.Loop() {
+		rec.Body.Reset()
+		handler.ServeHTTP(rec, req)
+	}
+	if strings.Count(rec.Body.String(), "\nrequests_total{") != 999 {
+		b.Fatal("expected all 999 request series")
+	}
+}

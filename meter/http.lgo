@@ -24,8 +24,12 @@ func HTTP(reg *Registry) web.Stage {
 			returned := false
 			defer func() {
 				labels := []string{ctx.Request.Method, routeLabel(ctx.Request), sentClass(ctx, returned)}
-				requests.With(labels...).Add(1)
-				durations.With(labels...).Observe(time.Since(start).Seconds())
+				var scratch [labelKeyBytes]byte
+				key := appendLabelKey(scratch[:0], labels)
+				count := CounterSeries{m: requests.m, idx: requests.m.withKey(labels, key)}
+				count.Add(1)
+				duration := HistogramSeries{m: durations.m, idx: durations.m.withKey(labels, key)}
+				duration.Observe(time.Since(start).Seconds())
 			}()
 			reply, err := next(ctx)
 			returned = true
