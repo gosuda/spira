@@ -30,9 +30,10 @@ type Route struct {
 }
 
 func Mount(r *web.Router, routes []Route, policy resilience.Policy) {
+	buffers := &proxyBuffers{}
 	for i := range routes {
 		rt := routes[i]
-		h := proxyHandler(newProxy(newRelay(rt, policy)))
+		h := proxyHandler(newProxy(newRelay(rt, policy), buffers))
 		r.Group("", func(g *web.Router) {
 			g.Use(rt.Stages...)
 			for _, pattern := range routePatterns(rt.Host, rt.PathPrefix) {
@@ -115,11 +116,12 @@ func routePatterns(host string?, prefix string) []string {
 }
 
 func proxyHandler(px *httputil.ReverseProxy) web.Handler {
+	var reply web.Reply = web.Delegate{To: withBodyReadInterrupt(px)}
 	return func(ctx *web.Context) (web.Reply, error) {
 		if escapesRoute(ctx.Request.URL.EscapedPath()) {
 			return nil, ErrDotSegment.Err()
 		}
-		return web.Delegate{To: withBodyReadInterrupt(px)}, nil
+		return reply, nil
 	}
 }
 
@@ -147,6 +149,10 @@ type bodyReadInterruptKey struct{}
 // timeout.
 func withBodyReadInterrupt(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.ContentLength >= 0 || req.Body == nil || req.Body == http.NoBody {
+			next.ServeHTTP(w, req)
+			return
+		}
 		interrupt := func() {
 			if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
 				slog.Warn("gateway: cannot interrupt a stalled body read", "error", err)
@@ -162,10 +168,39 @@ func interruptBodyRead(ctx context.Context) {
 	}
 }
 
-func newProxy(rl *relay) *httputil.ReverseProxy {
+type proxyBuffers struct {
+	idle sync.Locked[[][]byte]
+}
+
+func (p *proxyBuffers) Get() []byte {
+	var buf []byte
+	p.idle.WithLock(func(idle *[][]byte) {
+		if n := len(*idle); n > 0 {
+			buf = (*idle)[n-1]
+			(*idle)[n-1] = nil
+			*idle = (*idle)[:n-1]
+		}
+	})
+	if buf == nil {
+		return make([]byte, 32<<10)
+	}
+	return buf
+}
+
+func (p *proxyBuffers) Put(buf []byte) {
+	clear(buf)
+	p.idle.WithLock(func(idle *[][]byte) {
+		if len(*idle) < 8 {
+			*idle = append(*idle, buf)
+		}
+	})
+}
+
+func newProxy(rl *relay, buffers *proxyBuffers) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
 		Rewrite:       rewriteForwarded,
 		Transport:     rl,
+		BufferPool:    buffers,
 		FlushInterval: -1,
 	}
 }
