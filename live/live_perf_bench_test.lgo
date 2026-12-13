@@ -1,0 +1,37 @@
+package live_test
+
+import (
+	"bytes"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/live"
+	"github.com/gosuda/spira/view"
+	"github.com/gosuda/spira/web"
+)
+
+func BenchmarkEventsMixedEndings256(b *testing.B) {
+	ev := live.Event{Name: "update", Body: view.T(strings.Repeat("first\rsecond\nthird\r\nfourth\n", 64))}
+	want := []byte(": live\n\nevent: update\n" + strings.Repeat("data: first\ndata: second\ndata: third\ndata: fourth\n", 64) + "data: \n\n")
+	r := web.NewRouter()
+	r.Handle("GET", "/events", func(c *web.Context) (web.Reply, error) {
+		events := make(chan live.Event, 1)
+		select {
+		case events <- ev:
+		case <-c.Ctx().Done():
+			return nil, c.Ctx().Err()
+		}
+		close(events)
+		return live.Events(c, events), nil
+	})
+	req := httptest.NewRequestWithContext(b.Context(), "GET", "/events", nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if !bytes.Equal(rec.Body.Bytes(), want) {
+			b.Fatalf("unexpected event stream: %q", rec.Body.String())
+		}
+	}
+}
