@@ -35,14 +35,20 @@ func safeURL(v string) string {
 }
 
 func stripControlAndSpace(v string) string {
-	var b []byte
-	for _, c := range []byte(v) {
-		if c <= 0x20 || c == 0x7f {
+	var b strings.Builder
+	start := 0
+	for i := 0; i < len(v); i++ {
+		if v[i] > 0x20 && v[i] != 0x7f {
 			continue
 		}
-		b = append(b, c)
+		b.WriteString(v[start:i])
+		start = i + 1
 	}
-	return string(b)
+	if start == 0 {
+		return v
+	}
+	b.WriteString(v[start:])
+	return b.String()
 }
 
 func validWhen(when string) bool {
@@ -213,13 +219,15 @@ func (r *slotRun) resolve(ctx context.Context, lw *lockedWriter, task slotTask) 
 	}
 	nested := &slotQueue{run: r}
 	var buf bytes.Buffer
+	buf.WriteString(`<template data-spira-slot="`)
+	buf.WriteString(task.id)
+	buf.WriteString(`">`)
 	if err := writeNode(&buf, node, nested, ""); err != nil {
 		r.failSlot(lw, task.id, err)
 		return
 	}
-	out := append([]byte(`<template data-spira-slot="`+task.id+`">`), buf.Bytes()...)
-	out = append(out, "</template>"...)
-	if err := lw.write(out); err != nil {
+	buf.WriteString("</template>")
+	if err := lw.write(buf.Bytes()); err != nil {
 		r.fail(task.id, err)
 		return
 	}
