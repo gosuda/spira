@@ -30,15 +30,17 @@ type routeList struct {
 	items sync.Locked[[]RouteInfo]
 }
 
+type routeSnapshot struct {
+	serve http.HandlerFunc
+}
+
 type routeCell struct {
 	handler Handler
-	current sync.Locked[http.Handler]
+	current sync.Hot[routeSnapshot]
 }
 
 func (c *routeCell) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	var current http.Handler
-	c.current.WithLock(func(h *http.Handler) { current = *h })
-	current.ServeHTTP(w, req)
+	c.current.Load().serve(w, req)
 }
 
 type Router struct {
@@ -81,8 +83,7 @@ func (r *Router) Use(stages ...Stage) {
 			r.unmatched.WithLock(func(u *func(c *Context)) { *u = chain(r, now, delegateUnrouted) })
 		}
 		for _, cell := range cells {
-			fresh := served(r.rootRouter(), now, cell.handler)
-			cell.current.WithLock(func(h *http.Handler) { *h = fresh })
+			cell.current.Store(served(r.rootRouter(), now, cell.handler))
 		}
 	})
 }
@@ -108,7 +109,7 @@ func (r *Router) remember(h Handler) *routeCell {
 			now = append(now, (*list)...)
 			r.registered.WithLock(func(registered *[]*routeCell) { *registered = append(*registered, cell) })
 		})
-		cell.current.WithLock(func(cur *http.Handler) { *cur = served(r.rootRouter(), now, h) })
+		cell.current.Store(served(r.rootRouter(), now, h))
 	})
 	return cell
 }
@@ -172,11 +173,11 @@ func delegateUnrouted(c *Context) (Reply, error) {
 	return Delegate{To: unrouted}, nil
 }
 
-func served(root *Router, stages []Stage, h Handler) http.HandlerFunc {
+func served(root *Router, stages []Stage, h Handler) *routeSnapshot {
 	run := chain(root, stages, h)
-	return func(w http.ResponseWriter, req *http.Request) {
+	return &routeSnapshot{serve: func(w http.ResponseWriter, req *http.Request) {
 		run(newContext(w, req, root))
-	}
+	}}
 }
 
 func chain(root *Router, stages []Stage, h Handler) func(c *Context) {
@@ -303,21 +304,42 @@ func NewKey[T any](name string) *Key[T] {
 	return &Key[T]{name: name}
 }
 
+type contextValues struct {
+	key   any
+	value any
+	all   map[any]any
+}
+
+func (values *contextValues) lookup(key any) any {
+	if values.key == key {
+		return values.value
+	}
+	v, _ := values.all[key]
+	return v
+}
+
 func Get[T any](ctx *Context, k *Key[T]) T? {
 	var out T?
-	ctx.vals.WithLock(func(m *map[any]any) {
-		if v, ok := (*m)[any(k)]; ok {
-			if tv, tok := v.(T); tok {
-				out = tv
-			}
+	ctx.vals.WithLock(func(values *contextValues) {
+		if v, ok := values.lookup(k).(T); ok {
+			out = v
 		}
 	})
 	return out
 }
 
 func Set[T any](ctx *Context, k *Key[T], v T) {
-	ctx.vals.WithLock(func(m *map[any]any) {
-		(*m)[any(k)] = v
+	ctx.vals.WithLock(func(values *contextValues) {
+		if len(values.all) != 0 {
+			values.all[any(k)] = v
+			return
+		}
+		if values.key == nil || values.key == any(k) {
+			values.key = k
+			values.value = v
+			return
+		}
+		*values = contextValues{all: map[any]any{values.key: values.value, any(k): v}}
 	})
 }
 
@@ -325,16 +347,12 @@ type Context struct {
 	Request  *http.Request
 	writer   *statusWriter
 	root     *Router
-	vals     sync.Locked[map[any]any]
+	vals     sync.Locked[contextValues]
 	fallback http.Handler
 }
 
 func newContext(w http.ResponseWriter, req *http.Request, root *Router) *Context {
-	c := &Context{Request: req, writer: newStatusWriter(w, req), root: root}
-	c.vals.WithLock(func(m *map[any]any) {
-		*m = map[any]any{}
-	})
-	return c
+	return &Context{Request: req, writer: newStatusWriter(w, req), root: root}
 }
 
 func (c *Context) Ctx() context.Context {

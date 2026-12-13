@@ -1,0 +1,97 @@
+package web_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gosuda/spira/validate"
+	"github.com/gosuda/spira/web"
+)
+
+type queryFields struct {
+	A string `query:"a"`
+	B string `query:"b"`
+	C string `query:"c"`
+	D string `query:"d"`
+	E string `query:"e"`
+	F string `query:"f"`
+	G string `query:"g"`
+	H string `query:"h"`
+}
+
+func BenchmarkBind8Fields32Pairs(b *testing.B) {
+	const target = "/search?x1=1&x2=2&x3=3&a=4&x5=5&x6=6&x7=7&b=8" +
+		"&x9=9&x10=10&x11=11&c=12&x13=13&x14=14&x15=15&d=16" +
+		"&x17=17&x18=18&x19=19&e=20&x21=21&x22=22&x23=23&f=24" +
+		"&x25=25&x26=26&x27=27&g=28&x29=29&x30=30&x31=31&h=32"
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	ctx := web.BindCtx{Req: req, Rejected: &web.RejectLog{}}
+	want := queryFields{A: "4", B: "8", C: "12", D: "16", E: "20", F: "24", G: "28", H: "32"}
+	b.ReportAllocs()
+	for b.Loop() {
+		var row queryFields
+		var errs validate.Errors
+		web.BindSources[queryFields](ctx, &row, &errs)
+		if len(errs) != 0 || row != want {
+			b.Fatalf("bound %+v with errors %v", row, errs)
+		}
+	}
+}
+
+func BenchmarkEmptyDefaults(b *testing.B) {
+	r := web.NewRouter()
+	r.Use(web.Defaults()...)
+	r.Handle(http.MethodGet, "/hello", okReply)
+	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
+	req.Header.Set("X-Request-Id", "bench-123")
+	w := &noFlushWriter{header: http.Header{}}
+	b.ReportAllocs()
+	for b.Loop() {
+		w.code = 0
+		r.ServeHTTP(w, req)
+		if w.code != http.StatusNoContent || w.header.Get("X-Request-Id") != "bench-123" {
+			b.Fatalf("empty response status %d, headers %v", w.code, w.header)
+		}
+	}
+}
+
+const routeWorkers = 8
+const requestsPerWorker = 512
+
+func serveSameRoute(r *web.Router) error {
+	req := httptest.NewRequest(http.MethodGet, "/hello", nil)
+	w := &noFlushWriter{header: http.Header{}}
+	for range requestsPerWorker {
+		w.code = 0
+		r.ServeHTTP(w, req)
+		if w.code != http.StatusNoContent {
+			return fmt.Errorf("web benchmark: route status %d", w.code)
+		}
+	}
+	return nil
+}
+
+func parallelRouteBatch(ctx context.Context, r *web.Router) error {
+	go group (ctx, limit = routeWorkers) {
+		for range routeWorkers {
+			go serveSameRoute(r)
+		}
+	}
+	return nil
+}
+
+func BenchmarkParallelSameRoute(b *testing.B) {
+	r := web.NewRouter()
+	r.Handle(http.MethodGet, "/hello", okReply)
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := parallelRouteBatch(b.Context(), r); err != nil {
+			b.Fatal(err)
+		}
+	}
+	requests := float64(b.N) * routeWorkers * requestsPerWorker
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/requests, "ns/request")
+}
