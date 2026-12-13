@@ -58,6 +58,12 @@ func (r *runner) run(t *testing.T, s step) {
 		return 7, nil
 	})
 	took := r.calls.Load() - before
+	if s.wantOpen {
+		if !errors.Is(err, resilience.ErrCircuitOpen) || took != 0 {
+			t.Fatalf("%s: err=%v calls=%d, want ErrCircuitOpen with no call", s.want, err, took)
+		}
+		return
+	}
 	if err == nil {
 		if took != 1 {
 			t.Fatalf("%s: %d calls, want 1", s.want, took)
@@ -76,9 +82,7 @@ func (r *runner) run(t *testing.T, s step) {
 		}
 		return
 	}
-	if !errors.Is(err, resilience.ErrCircuitOpen) || took != 0 {
-		t.Fatalf("%s: err=%v calls=%d, want ErrCircuitOpen with no call", s.want, err, took)
-	}
+	t.Fatalf("%s: err=%v calls=%d, want success after one call", s.want, err, took)
 }
 
 func TestBreakerTransitionsFollowTheTable(t *testing.T) {

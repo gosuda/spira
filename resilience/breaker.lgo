@@ -35,6 +35,8 @@ type circuit struct {
 	epoch    uint64
 	seq      uint64
 	recent   []bool
+	oldest   int
+	failures int
 	openedAt time.Time
 }
 
@@ -100,8 +102,8 @@ func (b *Breaker) record(tk ticket, succeeded bool) {
 			if tk.probe {
 				return
 			}
-			c.recent = appendBounded(c.recent, succeeded, window)
-			if len(c.recent) == window && failureShare(c.recent) >= b.FailureRate {
+			c.remember(succeeded, window)
+			if len(c.recent) == window && float64(c.failures)/float64(window) >= b.FailureRate {
 				c.trip(now)
 			}
 		case halfOpen:
@@ -111,7 +113,7 @@ func (b *Breaker) record(tk ticket, succeeded bool) {
 			c.probing = false
 			if succeeded {
 				c.phase = closed
-				c.recent = nil
+				c.resetWindow()
 				c.epoch++
 			} else {
 				c.trip(now)
@@ -124,20 +126,35 @@ func (b *Breaker) record(tk ticket, succeeded bool) {
 func (c *circuit) trip(now time.Time) {
 	c.phase = open
 	c.probing = false
-	c.recent = nil
+	c.resetWindow()
 	c.openedAt = now
 	c.epoch++
 }
 
-func appendBounded(recent []bool, outcome bool, window int) []bool {
-	if len(recent) == window {
-		copy(recent, recent[1:])
-		recent = recent[:window-1]
-	}
-	return append(recent, outcome)
+func (c *circuit) resetWindow() {
+	c.recent = nil
+	c.oldest = 0
+	c.failures = 0
 }
 
-func failureShare(recent const []bool) float64 {
-	failures := recent.count(succeeded => !succeeded)
-	return float64(failures) / float64(len(recent))
+func (c *circuit) remember(succeeded bool, window int) {
+	if len(c.recent) == window {
+		if !c.recent[c.oldest] {
+			c.failures--
+		}
+		c.recent[c.oldest] = succeeded
+		c.oldest++
+		if c.oldest == window {
+			c.oldest = 0
+		}
+	} else {
+		if c.oldest != 0 {
+			c.recent = append(c.recent[c.oldest:], c.recent[:c.oldest]...)
+			c.oldest = 0
+		}
+		c.recent = append(c.recent, succeeded)
+	}
+	if !succeeded {
+		c.failures++
+	}
 }

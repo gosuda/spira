@@ -1,0 +1,32 @@
+package resilience_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestBreakerEvictsTheOldestResult(t *testing.T) {
+	clk := &testClock{}
+	r := &runner{
+		clk: clk,
+		pol: resilience.Policy{
+			Timeout: time.Second,
+			Breaker: &resilience.Breaker{Window: 4, FailureRate: 0.5, OpenFor: time.Hour, Now: clk.Now},
+		},
+	}
+	steps := []step{
+		{fail: true, want: "one failure in a window of one stays closed"},
+		{want: "the second result leaves a window of two that is not full"},
+		{want: "the third result leaves a window of three that is not full"},
+		{want: "a full window of four at one failure stays below the rate"},
+		{want: "the fifth result evicts the failure and leaves four successes"},
+		{fail: true, want: "a failure after that eviction is one in four, below the rate"},
+		{fail: true, want: "the next failure is two in four, at the rate, and trips"},
+		{wantOpen: true, want: "the next attempt is rejected without a call"},
+	}
+	for _, s := range steps {
+		r.run(t, s)
+	}
+}
