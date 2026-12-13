@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"io"
+	"math"
 	"unicode/utf8"
 )
 
@@ -30,6 +31,7 @@ type engine struct {
 	limit  int64
 	server bool
 	buf    []byte
+	peak   int
 	ctrl   [125]byte
 	open   bool
 	text   bool
@@ -51,10 +53,11 @@ func (e *engine) next() (kind, []byte, error) {
 		e.appendData(h)?
 		if h.fin {
 			e.open = false
+			payload := e.buf[:len(e.buf):e.peak]
 			if e.text {
-				return kindText, e.buf, nil
+				return kindText, payload, nil
 			}
-			return kindBinary, e.buf, nil
+			return kindBinary, payload, nil
 		}
 	}
 }
@@ -128,8 +131,10 @@ func (e *engine) reserve(length int64) error {
 		return ErrTooLarge.Wrap(errMessageTooLarge)
 	}
 	need := old + int(length)
+	e.peak = max(e.peak, need)
 	if cap(e.buf) < need {
-		grown := make([]byte, need)
+		capacity := max(need, int(min(2*uint64(old), uint64(e.limit), uint64(math.MaxInt))))
+		grown := make([]byte, need, capacity)
 		copy(grown, e.buf)
 		e.buf = grown
 		return nil
