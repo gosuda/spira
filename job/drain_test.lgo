@@ -1,0 +1,75 @@
+package job_test
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gosuda/spira/job"
+)
+
+type admittedSend struct {
+	context.Context
+	ready chan struct{}
+}
+
+func (s *admittedSend) Done() <-chan struct{} {
+	close(s.ready)
+	synctest.Wait()
+	return s.Context.Done()
+}
+
+func TestQueueStopWakesDrainWhenLastSenderLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		var handled atomic.Int32
+		q := job.NewQueue[int](2, 0, func(context.Context, int) error {
+			handled.Add(1)
+			return nil
+		})
+		if err := q.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		sender := &admittedSend{Context: ctx, ready: make(chan struct{})}
+		enqueued := make(chan error, 1)
+		stopped := make(chan error, 1)
+		if err := func() error {
+			go group (ctx) {
+				go {
+					enqueued <- q.Enqueue(sender, 1)
+				}
+				go {
+					<-sender.ready
+					stopped <- q.Stop(ctx)
+				}
+			}
+			return nil
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Fatalf("Stop: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatal("drain did not finish after the last sender left")
+		}
+		var err error
+		select {
+		case err = <-enqueued:
+		case <-ctx.Done():
+			t.Fatal("sender did not finish")
+		}
+		if err != nil && !errors.Is(err, job.ErrQueueClosed) {
+			t.Fatalf("Enqueue: %v", err)
+		}
+		if n := handled.Load(); (err == nil && n != 1) || (err != nil && n != 0) {
+			t.Fatalf("Enqueue returned %v, handled %d items", err, n)
+		}
+	})
+}
