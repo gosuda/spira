@@ -1,0 +1,26 @@
+package openapi_test
+
+import (
+	"strconv"
+	"testing"
+
+	"github.com/gosuda/spira/openapi"
+	"github.com/gosuda/spira/web"
+)
+
+func BenchmarkDocument100Routes(b *testing.B) {
+	r := web.NewRouter()
+	for i := range 100 {
+		r.Handle("GET", "/teams/"+strconv.Itoa(i)+"/files/{rest...}", func(ctx *web.Context) (web.Reply, error) {
+			return web.Empty{}, nil
+		})
+	}
+	info := openapi.Info{Title: "Files", Version: "1.0"}
+	b.ReportAllocs()
+	for b.Loop() {
+		doc := openapi.Document(r, info)
+		if len(doc.Paths) != 100 {
+			b.Fatalf("got %d paths, want 100", len(doc.Paths))
+		}
+	}
+}
