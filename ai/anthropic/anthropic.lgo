@@ -431,7 +431,7 @@ func streamEvents(ctx context.Context, lines *bounded.Lines, touch func()) iter.
 			return
 		}
 		touch()
-		for chunk, err := range state.line(strings.TrimRight(line, "\r\n")) {
+		for chunk, err := range state.line(bytes.TrimRight(line, "\r\n")) {
 			yield chunk, err
 		}
 		if state.ended {
@@ -449,7 +449,7 @@ func streamEnd(ctx context.Context, rerr error, state *streamState) iter.Seq2[ai
 		yield ai.Chunk{}, ErrProviderTooLarge.Wrap(fmt.Errorf("ai/anthropic: %w", rerr))
 		return
 	}
-	for chunk, err := range state.line("") {
+	for chunk, err := range state.line(nil) {
 		yield chunk, err
 	}
 	if state.ended {
@@ -471,7 +471,7 @@ type toolBlock struct {
 
 type streamState struct {
 	ended    bool
-	data     strings.Builder
+	data     []byte
 	id       string
 	model    string
 	uncached int32
@@ -482,26 +482,31 @@ type streamState struct {
 	tools    map[int32]*toolBlock
 }
 
-func (s *streamState) line(line string) iter.Seq2[ai.Chunk, error] {
-	if name, isEvent := strings.CutPrefix(line, "event:"); isEvent && strings.TrimSpace(name) == "message_stop" {
+func (s *streamState) line(line []byte) iter.Seq2[ai.Chunk, error] {
+	if name, isEvent := bytes.CutPrefix(line, []byte("event:")); isEvent && bytes.Equal(bytes.TrimSpace(name), []byte("message_stop")) {
 		s.ended = true
 		yield s.final(), nil
 		return
 	}
-	if value, isData := strings.CutPrefix(line, "data:"); isData {
-		s.data.WriteString(value)
-		s.data.WriteByte('\n')
+	if value, isData := bytes.CutPrefix(line, []byte("data:")); isData {
+		s.data = append(s.data, value...)
+		s.data = append(s.data, '\n')
 	}
-	if line != "" {
+	if len(line) != 0 {
 		return
 	}
-	data := s.data.String()
-	s.data.Reset()
-	if strings.TrimSpace(data) == "" {
+	const maxEventScratch = 64 << 10
+	data := s.data
+	if cap(data) > maxEventScratch {
+		s.data = nil
+	} else {
+		s.data = data[:0]
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
 		return
 	}
 	var ev wireEvent
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := json.Unmarshal(data, &ev); err != nil {
 		s.ended = true
 		yield ai.Chunk{}, ErrProviderStreamCut.Wrap(fmt.Errorf("decode stream event: %w", err))
 		return

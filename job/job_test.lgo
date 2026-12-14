@@ -250,6 +250,31 @@ func TestQueueBackpressure(t *testing.T) {
 	}
 }
 
+func TestQueueDrainDeliversLastSendAfterEmptyCheck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	var handled []int
+	q := job.NewQueue[int](1, 1, func(ctx context.Context, v int) error {
+		handled = append(handled, v)
+		return nil
+	})
+	if err := q.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	items := make(chan int, 1)
+	select {
+	case items <- 37:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	if err := job.DrainAfterEmpty(ctx, q, items); err != nil {
+		t.Fatalf("drain: %v", err)
+	}
+	if !slices.Equal(handled, []int{37}) {
+		t.Fatalf("handled %v, want the last accepted item [37] exactly once", handled)
+	}
+}
+
 func TestQueueDrainsAfterStartContextCancel(t *testing.T) {
 	gate := make(chan struct{})
 	processed := atomic.Int64{}

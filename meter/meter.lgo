@@ -15,6 +15,8 @@ import (
 
 const maxSeries = 1000
 
+const labelKeyBytes = 128
+
 type metricKind int
 
 const (
@@ -179,37 +181,39 @@ type metricSnapshot struct {
 	series  []series
 }
 
-func (m *metric) keyFor(values []string) string {
-	var b strings.Builder
+func appendLabelKey(key []byte, values []string) []byte {
 	for _, v := range values {
-		b.WriteString(strconv.Itoa(len(v)))
-		b.WriteByte(':')
-		b.WriteString(v)
+		key = strconv.AppendInt(key, int64(len(v)), 10)
+		key = append(key, ':')
+		key = append(key, v...)
 	}
-	return b.String()
+	return key
 }
 
-func (m *metric) withKey(values []string) int {
+func (m *metric) withKey(values []string, key []byte) int {
 	if len(values) != len(m.labels) {
 		panic("meter: metric " + m.name + " has " + strconv.Itoa(len(m.labels)) + " labels, got " + strconv.Itoa(len(values)))
 	}
-	key := m.keyFor(values)
+	if key == nil {
+		var scratch [labelKeyBytes]byte
+		key = appendLabelKey(scratch[:0], values)
+	}
 	var idx int
 	m.series.WithLock(st => {
 		var found bool
-		if idx, found = st.Index(key); found {
+		if idx, found = st.Index(string(key)); found {
 			return
 		}
 		if st.Len() < maxSeries-1 {
-			values = slices.Clone(values)
-		} else {
-			values = m.overflowValues()
-			key = m.keyFor(values)
-			if idx, found = st.Index(key); found {
-				return
-			}
+			idx, _ = st.Set(string(key), newSeries(m, slices.Clone(values)))
+			return
 		}
-		idx, _ = st.Set(key, newSeries(m, values))
+		overflow := m.overflowValues()
+		var scratch [labelKeyBytes]byte
+		fallback := appendLabelKey(scratch[:0], overflow)
+		if idx, found = st.Index(string(fallback)); !found {
+			idx, _ = st.Set(string(fallback), newSeries(m, overflow))
+		}
 	})
 	return idx
 }
@@ -247,7 +251,7 @@ type CounterSeries struct {
 }
 
 func (c *Counter) With(values ...string) CounterSeries {
-	return CounterSeries{m: c.m, idx: c.m.withKey(values)}
+	return CounterSeries{m: c.m, idx: c.m.withKey(values, nil)}
 }
 
 func (s CounterSeries) Add(n uint64) {
@@ -266,7 +270,7 @@ type GaugeSeries struct {
 }
 
 func (g *Gauge) With(values ...string) GaugeSeries {
-	return GaugeSeries{m: g.m, idx: g.m.withKey(values)}
+	return GaugeSeries{m: g.m, idx: g.m.withKey(values, nil)}
 }
 
 func (s GaugeSeries) Add(delta float64) {
@@ -291,7 +295,7 @@ type HistogramSeries struct {
 }
 
 func (h *Histogram) With(values ...string) HistogramSeries {
-	return HistogramSeries{m: h.m, idx: h.m.withKey(values)}
+	return HistogramSeries{m: h.m, idx: h.m.withKey(values, nil)}
 }
 
 func (s HistogramSeries) Observe(v float64) {
@@ -331,7 +335,7 @@ func (m *metric) snapshot() *metricSnapshot {
 	snap := &metricSnapshot{
 		name:    m.name,
 		help:    m.help,
-		labels:  slices.Clone(m.labels),
+		labels:  m.labels,
 		kind:    m.kind,
 		buckets: slices.Clone(m.buckets),
 	}
@@ -347,7 +351,7 @@ func (m *metric) snapshot() *metricSnapshot {
 
 func snapshotSeries(ser *series) series {
 	out := series{
-		values: slices.Clone(ser.values),
+		values: ser.values,
 		count:  ser.count,
 		value:  ser.value,
 		sum:    ser.sum,

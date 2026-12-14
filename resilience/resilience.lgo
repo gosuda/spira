@@ -32,6 +32,9 @@ func Ignored(err error) error {
 }
 
 func ignoredCause(err error) error? {
+	if err == nil {
+		return nil
+	}
 	skipped := &ignored{}
 	if errors.As(err, &skipped) {
 		return skipped.cause

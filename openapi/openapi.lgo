@@ -101,7 +101,7 @@ func addRoute(paths map[string]PathItem, origins map[string]string, ri web.Route
 	if kept, ok := origins[method+" "+path]; ok && !displaces(ri.Pattern, kept) {
 		return
 	}
-	if !setSlot(&item, method, operationOf(ri)) {
+	if !setSlot(&item, method, operationOf(ri, path)) {
 		return
 	}
 	paths[path] = item
@@ -170,12 +170,12 @@ func openapiPath(pattern string) string {
 	return path
 }
 
-func operationOf(ri web.RouteInfo) Operation {
+func operationOf(ri web.RouteInfo, path string) Operation {
 	op := Operation{Responses: responsesOf(routeReturns(ri))}
 	if d := ri.Doc; d != nil {
 		op.Summary = d.Summary
 	}
-	op.Parameters = routeParameters(ri)
+	op.Parameters = append(pathParameters(path, ri.In), queryParameters(ri.In)...)
 	op.RequestBody = routeBody(ri.In)
 	return op
 }
@@ -185,11 +185,6 @@ func routeReturns(ri web.RouteInfo) []web.Response {
 		return d.Returns
 	}
 	return nil
-}
-
-func routeParameters(ri web.RouteInfo) []Parameter {
-	out := pathParameters(openapiPath(ri.Pattern), ri.In)
-	return append(out, queryParameters(ri.In)...)
 }
 
 func pathParameters(path string, in schema.Schema) []Parameter {

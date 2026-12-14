@@ -518,6 +518,31 @@ func TestSetAndGetIsolatedPerRequest(t *testing.T) {
 	})
 }
 
+func TestContextValuesSurvivePromotion(t *testing.T) {
+	first := web.NewKey[string]("same")
+	second := web.NewKey[string]("same")
+	third := web.NewKey[int]("same")
+	r := web.NewRouter()
+	r.Handle("GET", "/keys", func(ctx *web.Context) (web.Reply, error) {
+		web.Set(ctx, first, "old")
+		web.Set(ctx, first, "new")
+		web.Set(ctx, second, "two")
+		if (web.Get(ctx, first)??"") != "new" || (web.Get(ctx, second)??"") != "two" {
+			t.Error("second key lost or replaced an existing value")
+		}
+		web.Set(ctx, first, "one")
+		web.Set(ctx, third, 3)
+		if (web.Get(ctx, first)??"") != "one" || (web.Get(ctx, second)??"") != "two" || (web.Get(ctx, third)??0) != 3 {
+			t.Error("overwriting a key changed a different key")
+		}
+		return web.Empty{}, nil
+	})
+	rec := call(t, r, httptest.NewRequest(http.MethodGet, "/keys", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("GET /keys: status %d", rec.Code)
+	}
+}
+
 func TestGetOfUnsetKeyIsAbsent(t *testing.T) {
 	key := web.NewKey[string]("probe")
 	r := web.NewRouter()

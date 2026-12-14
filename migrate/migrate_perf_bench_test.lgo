@@ -1,0 +1,43 @@
+package migrate_test
+
+import (
+	"context"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/migrate"
+
+	_ "modernc.org/sqlite"
+)
+
+func BenchmarkFingerprint100Tables(b *testing.B) {
+	pool, err := db.Open("sqlite", ":memory:", db.PoolOptions{MaxOpenConns: 1})
+	if err != nil {
+		panic(err)
+	}
+	if pool == nil {
+		panic("db.Open returned no pool")
+	}
+	b.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := pool.Stop(ctx); err != nil {
+			b.Error(err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(b.Context(), time.Minute)
+	defer cancel()
+	steps := make([]migrate.Step, 100)
+	for i := range steps {
+		name := "table_" + strconv.Itoa(i)
+		steps[i] = migrate.Step{Name: name, Up: "CREATE TABLE " + name + " (id INTEGER PRIMARY KEY)", Down: "DROP TABLE " + name}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := migrate.CheckReversible(ctx, pool, steps); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

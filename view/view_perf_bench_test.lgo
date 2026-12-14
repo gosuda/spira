@@ -1,0 +1,53 @@
+package view_test
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/view"
+)
+
+func BenchmarkRenderLinks100(b *testing.B) {
+	var links view.Group
+	for i := range 100 {
+		links.Nodes = append(links.Nodes, view.A(view.Attr("href", $"https://example.org/catalog/{i}?q=beans"), view.T("item")))
+	}
+	links.Nodes = append(links.Nodes, view.A(view.Attr("href", "ja\tva\x7fscript:alert(1)")), view.A(view.Attr("href", " htt\nps://example.org")))
+	var out bytes.Buffer
+	b.ReportAllocs()
+	for b.Loop() {
+		out.Reset()
+		if err := view.Render(b.Context(), &out, links); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if bytes.Count(out.Bytes(), []byte(`href="https://example.org/catalog/`)) != 100 || bytes.Count(out.Bytes(), []byte(`href="about:invalid"`)) != 1 {
+		b.Fatal("unexpected URL filtering")
+	}
+}
+
+func BenchmarkRenderSlots8x16KiB(b *testing.B) {
+	body := view.Trust(strings.Repeat("x", 16<<10))
+	var slots view.Group
+	for range 8 {
+		slots.Nodes = append(slots.Nodes, &view.Later{
+			Fallback: view.T("loading"),
+			Resolve: func(ctx context.Context) (view.Node, error) {
+				return body, nil
+			},
+		})
+	}
+	var out bytes.Buffer
+	b.ReportAllocs()
+	for b.Loop() {
+		out.Reset()
+		if err := view.Render(b.Context(), &out, slots); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if bytes.Count(out.Bytes(), []byte(body.HTML+"</template>")) != 8 {
+		b.Fatal("expected eight complete slot bodies")
+	}
+}

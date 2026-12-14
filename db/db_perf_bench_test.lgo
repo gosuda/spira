@@ -1,0 +1,145 @@
+package db_test
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+
+	_ "modernc.org/sqlite"
+)
+
+func benchmarkPool(b *testing.B) *db.Pool {
+	pool, err := db.Open("sqlite", ":memory:", db.PoolOptions{MaxOpenConns: 1})
+	if err != nil {
+		panic(err)
+	}
+	if pool == nil {
+		panic("db.Open returned no pool")
+	}
+	b.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := pool.Stop(ctx); err != nil {
+			b.Error(err)
+		}
+	})
+	return pool
+}
+
+type scanBatchRow struct {
+	ID      int64  `col:"id"`
+	A       int64  `col:"a"`
+	B       int64  `col:"b"`
+	C       int64  `col:"c"`
+	D       int64  `col:"d"`
+	E       int64  `col:"e"`
+	Note    int64? `col:"note"`
+	Payload []byte `col:"payload"`
+}
+
+func BenchmarkQuery128x8(b *testing.B) {
+	pool := benchmarkPool(b)
+	ctx, cancel := context.WithTimeout(b.Context(), time.Minute)
+	defer cancel()
+	const query = `WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x < 128)
+		SELECT x AS id, x+1 AS a, x+2 AS b, x+3 AS c, x+4 AS d, x+5 AS e,
+		CASE WHEN x % 2 = 1 THEN x END AS note, CAST(x AS BLOB) AS payload FROM n ORDER BY x`
+	var rows []scanBatchRow
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := db.Query[scanBatchRow](ctx, pool, query)
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		rows = got
+	}
+	if len(rows) != 128 {
+		b.Fatalf("got %d rows, want 128", len(rows))
+	}
+	for i, row := range rows {
+		x := int64(i + 1)
+		if row.ID != x || row.A != x+1 || row.B != x+2 || row.C != x+3 || row.D != x+4 || row.E != x+5 {
+			b.Fatalf("row %d: %+v", i, row)
+		}
+		wantNote := x
+		if x%2 == 0 {
+			wantNote = -1
+		}
+		if (row.Note ?? -1) != wantNote || string(row.Payload) != strconv.FormatInt(x, 10) {
+			b.Fatalf("row %d: note or blob changed: %+v", i, row)
+		}
+	}
+}
+
+func BenchmarkAcquireRelease256(b *testing.B) {
+	pool := benchmarkPool(b)
+	ctx, cancel := context.WithTimeout(b.Context(), time.Minute)
+	defer cancel()
+	queries := make([]string, cacheLimit)
+	for i := range queries {
+		queries[i] = "SELECT " + strconv.Itoa(i)
+		if err := pool.Prepare(ctx, queries[i]); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.Run("hot", func(b *testing.B) {
+		benchmarkCacheHits(b, pool, queries[cacheLimit-1:])
+	})
+	b.Run("uniform", func(b *testing.B) {
+		benchmarkCacheHits(b, pool, queries)
+	})
+}
+
+func benchmarkCacheHits(b *testing.B, pool *db.Pool, queries []string) {
+	const workers = 4
+	ctx, cancel := context.WithTimeout(b.Context(), time.Minute)
+	defer cancel()
+	run := func() error {
+		go group (ctx, limit = workers) {
+			for i := range workers {
+				go { acquireCacheHits(ctx, pool, queries, i)? }
+			}
+		}
+		return nil
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := run(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*workers*cacheLimit), "ns/pair")
+}
+
+func acquireCacheHits(ctx context.Context, pool *db.Pool, queries []string, worker int) error {
+	rng := rand.New(rand.NewPCG(uint64(worker), 1))
+	for range cacheLimit {
+		query := queries[rng.IntN(len(queries))]
+		stmt := pool.HoldStatement(ctx, query)?
+		if stmt == nil {
+			return errors.New("missing prepared statement")
+		}
+		pool.ReleaseStatement(query)
+	}
+	return nil
+}
+
+func BenchmarkIn128(b *testing.B) {
+	const query = "SELECT id FROM things WHERE id IN (/*SLICE:ids*/?) ORDER BY id"
+	want := "/*db:nocache*/SELECT id FROM things WHERE id IN (?" + strings.Repeat(",?", 127) + ") ORDER BY id"
+	var got string
+	b.ReportAllocs()
+	for b.Loop() {
+		got = db.In(query, "ids", 128)
+	}
+	if got != want {
+		b.Fatalf("In = %q, want %q", got, want)
+	}
+}

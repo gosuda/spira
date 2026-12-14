@@ -37,16 +37,16 @@ func NewLines(r io.Reader, maxLine int, maxTotal int64) *Lines {
 	}
 }
 
-func (l *Lines) Next() (string, error) {
+func (l *Lines) Next() ([]byte, error) {
 	if l.pending != nil {
-		return "", l.pending
+		return nil, l.pending
 	}
 	line := l.line[:0]
 	for {
 		chunk, err := l.reader.ReadSlice('\n')
 		if errors.Is(err, ErrTooLarge) {
 			l.pending = err
-			return "", err
+			return nil, err
 		}
 		size := len(line) + len(chunk)
 		if err == nil {
@@ -54,18 +54,21 @@ func (l *Lines) Next() (string, error) {
 		}
 		if size > l.maxLine {
 			l.pending = l.tooLong
-			return "", l.tooLong
+			return nil, l.tooLong
 		}
-		line = append(line, chunk...)
 		if errors.Is(err, bufio.ErrBufferFull) {
+			line = append(line, chunk...)
 			continue
 		}
-		l.line = line
 		l.pending = err
-		if len(line) == 0 {
-			return "", err
+		if len(line) != 0 {
+			l.line = append(line, chunk...)
+			return l.line, nil
 		}
-		return string(line), nil
+		if len(chunk) == 0 {
+			return nil, err
+		}
+		return chunk, nil
 	}
 }
 

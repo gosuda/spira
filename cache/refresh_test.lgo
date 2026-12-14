@@ -1,0 +1,29 @@
+package cache_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/cache"
+)
+
+func TestPutOnLiveKeyRenewsExpiry(t *testing.T) {
+	now := time.Unix(2000, 0)
+	c := cache.NewMemory[string, int](4, 50*time.Millisecond)
+	c.Now = func() time.Time { return now }
+	c.Put("a", 1)
+	now = now.Add(25 * time.Millisecond)
+	c.Put("a", 2)
+	now = now.Add(25 * time.Millisecond)
+	if !optInt(c.Get("a"), 2) {
+		t.Fatal("replacement expired at the original deadline")
+	}
+	now = now.Add(24 * time.Millisecond)
+	if !optInt(c.Get("a"), 2) {
+		t.Fatal("replacement expired before its own deadline")
+	}
+	now = now.Add(time.Millisecond)
+	if c.Get("a") != nil {
+		t.Fatal("replacement survived its own deadline")
+	}
+}

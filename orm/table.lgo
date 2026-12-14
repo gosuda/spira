@@ -28,19 +28,21 @@ type integerColumn[E any] struct {
 // MappedTable is the compiler bridge between a caller's concrete entity fields
 // and the session's private identity map. The ORM entry points own its use.
 type MappedTable[E any, K comparable] struct {
-	session    *Session
-	table      Table[E, K]
-	name       string
-	columns    []mappedColumn[E]
-	clones     []func(*E, *E)
-	key        int
-	keyOf      func(*E) *K
-	version    int
-	selectSQL  string
-	fault      error
-	sealed     bool
-	byKey      map[K]*entityRow[E, K]
-	byPointer  map[*E]*entityRow[E, K]
+	session      *Session
+	table        Table[E, K]
+	name         string
+	columns      []mappedColumn[E]
+	clones       []func(*E, *E)
+	key          int
+	keyOf        func(*E) *K
+	version      int
+	selectSQL    string
+	explicitSQL  string
+	generatedSQL string
+	fault        error
+	sealed       bool
+	byKey        map[K]*entityRow[E, K]
+	byPointer    map[*E]*entityRow[E, K]
 }
 
 type entityRow[E any, K comparable] struct {

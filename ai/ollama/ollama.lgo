@@ -193,7 +193,7 @@ func streamLines(ctx context.Context, lines *bounded.Lines) iter.Seq2[ai.Chunk, 
 			yield ai.Chunk{}, streamEnd(ctx, err)
 			return
 		}
-		if text := strings.TrimSpace(line); text != "" {
+		if text := bytes.TrimSpace(line); len(text) != 0 {
 			for chunk, cerr := range yieldLine(text, &indexer, &done) {
 				yield chunk, cerr
 			}
@@ -218,7 +218,7 @@ func streamEnd(ctx context.Context, err error) error {
 	return ErrProviderStreamCut.Err()
 }
 
-func yieldLine(text string, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk, error] {
+func yieldLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk, error] {
 	for chunk, err := range handleLine(text, indexer, done) {
 		yield chunk, err
 		if err != nil {
@@ -227,9 +227,9 @@ func yieldLine(text string, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk
 	}
 }
 
-func handleLine(text string, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk, error] {
+func handleLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk, error] {
 	var resp chatResponse
-	if err := json.Unmarshal([]byte(text), &resp); err != nil {
+	if err := json.Unmarshal(text, &resp); err != nil {
 		yield ai.Chunk{}, ErrProviderStreamCut.Wrap(fmt.Errorf("decode stream line: %w", err))
 		return
 	}
@@ -371,10 +371,11 @@ func messageOf(m ai.Message) ([]wireMessage, error) {
 
 func assistantOf(m ai.Message) (wireMessage, error) {
 	w := wireMessage{Role: "assistant"}
+	var content strings.Builder
 	var thinking []string
 	for _, p := range m.Parts {
 		var err error
-		thinking, err = addAssistantPart(&w, thinking, p)
+		thinking, err = addAssistantPart(&w, &content, thinking, p)
 		if err != nil {
 			return w, err
 		}
@@ -383,10 +384,18 @@ func assistantOf(m ai.Message) (wireMessage, error) {
 	return w, nil
 }
 
-func addAssistantPart(w *wireMessage, thinking []string, p ai.Part) ([]string, error) {
+func addAssistantPart(w *wireMessage, content *strings.Builder, thinking []string, p ai.Part) ([]string, error) {
 	switch v := p.(type) {
 	case ai.Text:
-		w.Content += v.Text
+		if w.Content == "" {
+			w.Content = v.Text
+			return thinking, nil
+		}
+		if content.Len() == 0 {
+			content.WriteString(w.Content)
+		}
+		content.WriteString(v.Text)
+		w.Content = content.String()
 	case ai.Reasoning:
 		thinking = append(thinking, v.Text)
 	case ai.ToolCall:

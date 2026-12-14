@@ -130,11 +130,12 @@ type H3RequestBodyLimitsForTest struct {
 }
 
 func NewH3RequestBodyReaderForTest(reader *bufio.Reader, trailers http.Header, limits H3RequestBodyLimitsForTest) io.Reader {
-	return newH3RequestBodyReader(reader, trailers, h3RequestBodyLimits{
+	body := newH3RequestBodyReader(reader, trailers, h3RequestBodyLimits{
 		contentLength:       limits.ContentLength,
 		maxTrailerBytes:     limits.MaxTrailerBytes,
 		maxFieldSectionSize: limits.MaxFieldSectionSize,
 	})
+	return &body
 }
 
 func DecodeH3RequestForTest(block []byte, maxFieldSectionSize uint64) (*http.Request?, error) {

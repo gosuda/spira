@@ -29,7 +29,7 @@ type Queue[T any] struct {
 	workers  int
 	capacity int
 	handle   func(ctx context.Context, item T) error
-	wake     sync.Locked[chan struct{}]
+	sent     chan struct{}
 	life     sync.Locked[queueLife[T]]
 }
 
@@ -40,11 +40,7 @@ func NewQueue[T any](workers int, capacity int, handle func(ctx context.Context,
 	if capacity < 0 {
 		panic("job: NewQueue: capacity must not be negative")
 	}
-	q := &Queue[T]{workers: workers, capacity: capacity, handle: handle}
-	q.wake.WithLock(func(w *chan struct{}) {
-		*w = make(chan struct{})
-	})
-	return q
+	return &Queue[T]{workers: workers, capacity: capacity, handle: handle, sent: make(chan struct{})}
 }
 
 func (q *Queue[T]) Start(ctx context.Context) error {
@@ -84,9 +80,6 @@ func (q *Queue[T]) Start(ctx context.Context) error {
 			cancel:     cancel,
 			joinCancel: joinCancel,
 		}
-		q.wake.WithLock(func(w *chan struct{}) {
-			*w = make(chan struct{})
-		})
 	})
 	if startErr != nil {
 		cancel()
@@ -110,10 +103,11 @@ func (q *Queue[T]) takeRun() *queueRun[T]? {
 	return r
 }
 
-func (q *Queue[T]) activeRun() *queueRun[T]? {
+func (q *Queue[T]) beginSend() *queueRun[T]? {
 	var r *queueRun[T]?
 	q.life.WithLock(func(l *queueLife[T]) {
 		if l.open && l.run != nil {
+			l.sending++
 			r = l.run
 		}
 	})
@@ -141,46 +135,28 @@ func (q *Queue[T]) Stop(ctx context.Context) error {
 }
 
 func (q *Queue[T]) Enqueue(ctx context.Context, item T) error {
-	q.life.WithLock(func(l *queueLife[T]) {
-		l.sending++
-	})
+	run := q.beginSend()
+	if run == nil {
+		return ErrQueueClosed.Err()
+	}
 	defer func() {
 		wake := false
 		q.life.WithLock(func(l *queueLife[T]) {
 			l.sending--
-			wake = l.sending == 0
+			wake = l.stopped && l.sending == 0
 		})
 		if wake {
-			q.broadcast()
+			close(q.sent)
 		}
 	}()
-	run := q.activeRun()
-	if run != nil {
-		select {
-		case run.items <- item:
-			return nil
-		case <-run.stop:
-			return ErrQueueClosed.Err()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	select {
+	case run.items <- item:
+		return nil
+	case <-run.stop:
+		return ErrQueueClosed.Err()
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return ErrQueueClosed.Err()
-}
-
-func (q *Queue[T]) broadcast() {
-	q.wake.WithLock(func(w *chan struct{}) {
-		close(*w)
-		*w = make(chan struct{})
-	})
-}
-
-func (q *Queue[T]) waitCh() chan struct{} {
-	var w chan struct{}
-	q.wake.WithLock(func(x *chan struct{}) {
-		w = *x
-	})
-	return w
 }
 
 func (q *Queue[T]) sendingNow() int64 {
@@ -232,15 +208,18 @@ func (q *Queue[T]) takeItem(ctx context.Context, items chan T) bool {
 		return true
 	default:
 	}
-	w := q.waitCh()
+	return q.drainAfterEmpty(ctx, items)
+}
+
+func (q *Queue[T]) drainAfterEmpty(ctx context.Context, items chan T) bool {
 	if q.sendingNow() == 0 {
-		return true
+		return len(items) == 0
 	}
 	select {
 	case item := <-items:
 		q.handleItem(ctx, item)
 		return false
-	case <-w:
+	case <-q.sent:
 		return false
 	case <-ctx.Done():
 		return true

@@ -1,0 +1,81 @@
+package openai_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/ai"
+	"github.com/gosuda/spira/ai/openai"
+)
+
+func benchmarkStream(b *testing.B, events string) *openai.Client {
+	body := events + "data: [DONE]\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if _, err := io.WriteString(w, body); err != nil {
+			b.Errorf("write stream: %v", err)
+		}
+	}))
+	b.Cleanup(srv.Close)
+	return testClient(srv)
+}
+
+func BenchmarkOpenAIStreamDeltas(b *testing.B) {
+	const pair = `data: {"choices":[{"delta":{"content":"ab"}}]}
+
+data: {"choices":[{"delta":{"content":"c"}}]}
+
+`
+	c := benchmarkStream(b, strings.Repeat(pair, 500))
+	want := strings.Repeat("abc", 500)
+	b.ReportAllocs()
+	for b.Loop() {
+		reply, err := ai.Collect(c.Stream(b.Context(), ai.Request{}))
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		if textOf(reply) != want {
+			b.Fatal("incorrect text from 1000 deltas")
+		}
+	}
+}
+
+func BenchmarkOpenAIToolFragments(b *testing.B) {
+	const start = `data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"a","function":{"name":"first","arguments":"1"}},{"index":0,"id":"b","function":{"name":"second","arguments":"2"}}]}}]}
+
+`
+	const pair = `data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"3"}},{"index":0,"function":{"arguments":"4"}}]}}]}
+
+`
+	c := benchmarkStream(b, start+strings.Repeat(pair, 249))
+	want := []ai.ToolCall{
+		{ID: "a", Name: "first", Arguments: "1" + strings.Repeat("3", 249)},
+		{ID: "b", Name: "second", Arguments: "2" + strings.Repeat("4", 249)},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		reply, err := ai.Collect(c.Stream(b.Context(), ai.Request{}))
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		at := 0
+		for _, part := range reply.Message.Parts {
+			call, ok := part.(ai.ToolCall)
+			if !ok {
+				continue
+			}
+			if at >= len(want) || call != want[at] {
+				b.Fatalf("unexpected call at %d: %+v", at, call)
+			}
+			at++
+		}
+		if at != len(want) {
+			b.Fatalf("got %d calls, want %d", at, len(want))
+		}
+	}
+}

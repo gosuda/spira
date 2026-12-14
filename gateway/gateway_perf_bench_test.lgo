@@ -1,0 +1,52 @@
+package gateway_test
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gosuda/spira/gateway"
+	"github.com/gosuda/spira/web"
+)
+
+func benchmarkProxy(b *testing.B, upstream http.HandlerFunc) *web.Router {
+	srv := httptest.NewServer(upstream)
+	b.Cleanup(srv.Close)
+	r := web.NewRouter()
+	gateway.Mount(r, []gateway.Route{{PathPrefix: "/proxy", To: []string{srv.URL}}}, plainPolicy())
+	return r
+}
+
+func BenchmarkProxy1KiB(b *testing.B) {
+	payload := bytes.Repeat([]byte("spira123"), 128)
+	r := benchmarkProxy(b, func(w http.ResponseWriter, req *http.Request) {
+		if _, err := w.Write(payload); err != nil {
+			b.Errorf("write upstream body: %v", err)
+		}
+	})
+	req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/proxy", nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), payload) {
+			b.Fatalf("proxy status %d, body length %d", rec.Code, rec.Body.Len())
+		}
+	}
+}
+
+func BenchmarkProxyBodyless(b *testing.B) {
+	r := benchmarkProxy(b, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, "/proxy", nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+			b.Fatalf("proxy status %d, body length %d", rec.Code, rec.Body.Len())
+		}
+	}
+}

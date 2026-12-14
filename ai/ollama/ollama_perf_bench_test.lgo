@@ -1,0 +1,82 @@
+package ollama_test
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/ai"
+)
+
+func assistantExchange(t testing.TB, want []byte, reply string) http.HandlerFunc {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !admitted(r) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Contains(body, want) {
+			t.Errorf("incorrect assistant content in %s %s (%d body bytes, expected %d-byte field), read error: %v", r.Method, r.URL.Path, len(body), len(want), err)
+		}
+		if _, err := io.WriteString(w, reply); err != nil {
+			t.Errorf("write reply: %v", err)
+		}
+	})
+}
+
+func BenchmarkOllamaAssistantParts(b *testing.B) {
+	text := strings.Repeat("abcd", 16)
+	parts := make([]ai.Part, 256)
+	for i := range parts {
+		parts[i] = ai.Text{Text: text}
+	}
+	req := ai.Request{Messages: []ai.Message{{Role: ai.RoleAssistant, Parts: parts}}}
+	want := []byte(`"content":"` + strings.Repeat(text, len(parts)) + `"`)
+	srv := httptest.NewServer(assistantExchange(b, want, `{"message":{"role":"assistant","content":"ok"}}`))
+	defer srv.Close()
+	c := testClient(srv)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := c.Chat(b.Context(), req); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestOllamaAssistantContentSurvivesStreamBufferReuse(t *testing.T) {
+	first := strings.Repeat("ab", 4096)
+	second := strings.Repeat("cd", 4096)
+	third := strings.Repeat("ef", 1024)
+	last := strings.Repeat("gh", 1024)
+	want := first + second + third + last
+	var stream strings.Builder
+	var parts []ai.Part
+	for _, text := range []string{first, second, third, last} {
+		parts = append(parts, ai.Text{Text: text})
+		stream.WriteString(`{"message":{"role":"assistant","content":"` + text + `"}}` + "\n")
+	}
+	stream.WriteString(`{"done":true,"done_reason":"stop"}` + "\n")
+	handler := assistantExchange(t, []byte(`"content":"` + want + `"`), stream.String())
+	probe := httptest.NewRecorder()
+	handler.ServeHTTP(probe, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if probe.Code != http.StatusNotFound {
+		t.Errorf("unmarked request got status %d, want 404", probe.Code)
+	}
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+	req := ai.Request{Messages: []ai.Message{{Role: ai.RoleAssistant, Parts: parts}}}
+	reply, err := ai.Collect(testClient(srv).Stream(t.Context(), req))
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	if len(reply.Message.Parts) != 1 {
+		t.Fatalf("got %d parts, want one joined text", len(reply.Message.Parts))
+	}
+	if text, ok := reply.Message.Parts[0].(ai.Text); !ok || text.Text != want {
+		t.Fatalf("incorrect retained text: got %d bytes, want %d with all four parts in order", len(text.Text), len(want))
+	}
+}

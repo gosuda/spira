@@ -1,0 +1,43 @@
+package asset_test
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"github.com/gosuda/spira/asset"
+	"github.com/gosuda/spira/view"
+)
+
+func BenchmarkTagsImportCycle64(b *testing.B) {
+	var data strings.Builder
+	data.WriteString(`{"entry":{"file":"entry.js","imports":["chunk0"]}`)
+	for i := range 64 {
+		data.WriteString(fmt.Sprintf(`,"chunk%d":{"file":"chunk%d.js","css":["shared.css"],"imports":["chunk%d"]}`, i, i, (i+1)%64))
+	}
+	data.WriteString("}")
+	m, err := asset.Load(fstest.MapFS{
+		"manifest.json": &fstest.MapFile{Data: []byte(data.String())},
+	}, "manifest.json")
+	if err != nil {
+		b.Fatal(err)
+		return
+	}
+	if m == nil {
+		b.Fatal("missing manifest")
+		return
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		n, err := m.Tags("entry")
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		group, ok := n.(view.Group)
+		if !ok || len(group.Nodes) != 66 {
+			b.Fatal("expected a stylesheet, an entry script and 64 preloads")
+		}
+	}
+}

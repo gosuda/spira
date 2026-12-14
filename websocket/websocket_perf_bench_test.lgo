@@ -1,0 +1,113 @@
+package websocket_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net"
+	"testing"
+
+	"github.com/gosuda/spira/websocket"
+)
+
+func BenchmarkColdFragmented64KiB(b *testing.B) {
+	payload := make([]byte, 64<<10)
+	for i := range payload {
+		payload[i] = byte(i % 251)
+	}
+	wire := maskedFrame(false, 0x2, payload[:256])
+	for i := 256; i < len(payload); i += 256 {
+		wire = append(wire, maskedFrame(i+256 == len(payload), 0x0, payload[i:i+256])...)
+	}
+	stream := bytes.NewReader(wire)
+	reader := bufio.NewReader(stream)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		stream.Reset(wire)
+		reader.Reset(stream)
+		engine := websocket.ExposedNewEngine(reader, int64(len(payload)), true)
+		kind, got, err := engine.ExposedNext()
+		if err != nil {
+			b.Fatal(err)
+			return
+		}
+		if kind != websocket.ExposedBinary || !bytes.Equal(got, payload) {
+			b.Fatal("fragmented binary message differs from input")
+		}
+	}
+}
+
+func benchmarkSocket(b *testing.B, dst io.Writer) *websocket.Conn {
+	socket, peer := net.Pipe()
+	rw := bufio.NewReadWriter(bufio.NewReader(socket), bufio.NewWriter(dst))
+	b.Cleanup(func() {
+		if err := peer.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	return websocket.ServeHijacked(socket, rw, "", 1<<20)
+}
+
+func BenchmarkWebSocketWrite1KiB(b *testing.B) {
+	var out bytes.Buffer
+	conn := benchmarkSocket(b, &out)
+	b.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	payload := frameBytes1024()
+	want := append([]byte{0x82, 126, 4, 0}, payload...)
+	out.Grow(len(want))
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		out.Reset()
+		if err := conn.WriteBinary(ctx, payload); err != nil {
+			b.Fatal(err)
+		}
+		if !bytes.Equal(out.Bytes(), want) {
+			b.Fatal("incorrect server frame")
+		}
+	}
+}
+
+const closedCheckWorkers = 8
+const checksPerWorker = 256
+
+func checkClosedSocket(ctx context.Context, conn *websocket.Conn) error {
+	for range checksPerWorker {
+		if _, _, err := conn.Next(ctx); !errors.Is(err, websocket.ErrClosed) {
+			return errors.New("Next on a closed connection did not return ErrClosed")
+		}
+	}
+	return nil
+}
+
+func parallelClosedChecks(ctx context.Context, conn *websocket.Conn) error {
+	go group (ctx, limit = closedCheckWorkers) {
+		for range closedCheckWorkers {
+			go checkClosedSocket(ctx, conn)
+		}
+	}
+	return nil
+}
+
+func BenchmarkClosedChecksParallel(b *testing.B) {
+	conn := benchmarkSocket(b, io.Discard)
+	if err := conn.Close(); err != nil {
+		b.Fatal(err)
+	}
+	ctx := b.Context()
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := parallelClosedChecks(ctx, conn); err != nil {
+			b.Fatal(err)
+		}
+	}
+	checks := float64(b.N) * closedCheckWorkers * checksPerWorker
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/checks, "ns/check")
+}

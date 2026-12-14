@@ -60,3 +60,10 @@ func DeliverTickBlocked(s *Scheduler, name string, ctx context.Context, start ui
 	}
 	return false
 }
+
+func DrainAfterEmpty(ctx context.Context, q *Queue[int], items chan int) error {
+	if q.drainAfterEmpty(ctx, items) {
+		return nil
+	}
+	return q.drain(ctx, items)
+}

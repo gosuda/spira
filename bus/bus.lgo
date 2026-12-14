@@ -60,6 +60,7 @@ func (t *Topic[T]) remove(ch chan T) {
 				kept = append(kept, c)
 			}
 		}
+		clear((*subs)[len(kept):])
 		*subs = kept
 	})
 }

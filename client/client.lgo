@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"strings"
@@ -133,11 +134,11 @@ func call[Out any](ctx context.Context, c *Client, p prepared) (Out, error) {
 	}
 	defer resp.Body.Close()?
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		data, rerr := io.ReadAll(io.LimitReader(resp.Body, c.MaxBody))
+		problemType, bodyLen, rerr := readErrorBody(resp.Header.Get("Content-Type"), resp.Body, c.MaxBody)
 		if rerr != nil {
 			return none, ErrUpstreamFailed.Wrap(fmt.Errorf("client: %s %s read error body: %w", p.method, p.path, rerr))
 		}
-		serr := statusError(resp.StatusCode, resp.Header.Get("Content-Type"), data)
+		serr := statusError(resp.StatusCode, problemType, bodyLen)
 		if callerFault(resp.StatusCode) {
 			return none, resilience.Ignored(serr)
 		}
@@ -190,15 +191,27 @@ func readLimited(body io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-func statusError(status int, contentType string, data []byte) error {
-	problemType := ""
-	if mediaType, _, merr := mime.ParseMediaType(contentType); merr == nil && mediaType == "application/problem+json" {
-		p := web.Problem{}
-		if uerr := json.Unmarshal(data, &p); uerr == nil {
-			problemType = p.Type
-		}
+func readErrorBody(contentType string, body io.Reader, limit int64) (string, int, error) {
+	limited := io.LimitReader(body, limit)
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	problem := err == nil && mediaType == "application/problem+json"
+	if !problem && limit <= math.MaxInt {
+		n := io.Copy(io.Discard, limited)?
+		return "", int(n), nil
 	}
-	se := &StatusError{Status: status, ProblemType: problemType, BodyLen: len(data)}
+	data := io.ReadAll(limited)?
+	if !problem {
+		return "", len(data), nil
+	}
+	p := web.Problem{}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return "", len(data), nil
+	}
+	return p.Type, len(data), nil
+}
+
+func statusError(status int, problemType string, bodyLen int) error {
+	se := &StatusError{Status: status, ProblemType: problemType, BodyLen: bodyLen}
 	if status == http.StatusRequestTimeout {
 		return ErrUpstreamTimeout.Wrap(se)
 	}

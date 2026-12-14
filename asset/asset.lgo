@@ -80,7 +80,7 @@ func (m *Manifest) Tags(entry string) (view.Node, error) {
 	nodes = append(nodes, cssLinks(entryChunk.Css, seenCSS)...)
 	var imports []manifestChunk
 	for _, imp := range entryChunk.Imports {
-		imports = append(imports, postOrder(m.chunks, imp, seen)...)
+		imports = postOrder(imports, m.chunks, imp, seen)
 	}
 	for _, chunk := range imports {
 		nodes = append(nodes, cssLinks(chunk.Css, seenCSS)...)
@@ -103,18 +103,17 @@ func rooted(p string) string {
 	return "/" + p
 }
 
-func postOrder(chunks map[string]manifestChunk, key string, seen map[string]bool) []manifestChunk {
+func postOrder(out []manifestChunk, chunks map[string]manifestChunk, key string, seen map[string]bool) []manifestChunk {
 	if seen[key] ?? false {
-		return nil
+		return out
 	}
 	chunk, ok := chunks[key]
 	if !ok {
-		return nil
+		return out
 	}
 	seen[key] = true
-	var out []manifestChunk
 	for _, imp := range chunk.Imports {
-		out = append(out, postOrder(chunks, imp, seen)...)
+		out = postOrder(out, chunks, imp, seen)
 	}
 	return append(out, chunk)
 }

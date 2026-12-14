@@ -38,19 +38,17 @@ type Conn struct {
 	stream *connectStream?
 	engine *engine
 	subprotocol string
-	guard sync.Locked[connGuard]
-	writes sync.Locked[struct{}]
+	closed sync.Locked[bool]
+	writes sync.Locked[frameWriter]
 }
 
-type connGuard struct {
-	closed bool
+type frameWriter struct {
+	header [10]byte
 }
 
 func (c *Conn) isClosed() bool {
 	var closed bool
-	c.guard.WithLock(func(g *connGuard) {
-		closed = g.closed
-	})
+	c.closed.WithLock(func(state *bool) { closed = *state })
 	return closed
 }
 
@@ -529,10 +527,11 @@ func (c *Conn) sendFrame(ctx context.Context, opcode uint8, payload []byte) (err
 		defer c.joinStreamCancellation(ctx, &err)()
 	}
 	var werr error
-	c.writes.WithLock(func(_ *struct{}) {
+	c.writes.WithLock(func(frame *frameWriter) {
 		werr = c.writeDeadline(ctx)
 		if werr == nil {
-			werr = c.writeLocked(opcode, payload)
+			out := appendHeader(frame.header[:0], header{fin: true, opcode: opcode, length: int64(len(payload))})
+			werr = c.writeLocked(out, payload)
 		}
 	})
 	if werr != nil && c.stream != nil && ctx.Err() != nil {
@@ -560,8 +559,7 @@ func (c *Conn) joinStreamCancellation(ctx context.Context, operationErr *error) 
 	}
 }
 
-func (c *Conn) writeLocked(opcode uint8, payload []byte) error {
-	out := appendHeader(nil, header{fin: true, opcode: opcode, length: int64(len(payload))})
+func (c *Conn) writeLocked(out, payload []byte) error {
 	if stream := c.stream; stream != nil {
 		if _, err := stream.write(out, payload); err != nil {
 			return fmt.Errorf("websocket: write stream frame: %w", err)
@@ -606,10 +604,10 @@ func (c *Conn) Close() error {
 }
 
 func (c *Conn) closeConn() error {
-	sealed := false
-	c.guard.WithLock(func(g *connGuard) {
-		sealed = g.closed
-		g.closed = true
+	var sealed bool
+	c.closed.WithLock(func(state *bool) {
+		sealed = *state
+		*state = true
 	})
 	if sealed {
 		return nil

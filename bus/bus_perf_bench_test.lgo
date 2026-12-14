@@ -1,0 +1,61 @@
+package bus_test
+
+import (
+	"context"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/bus"
+)
+
+func BenchmarkSubscriberChurn(b *testing.B) {
+	topic := bus.NewTopic[int](1024)
+	b.ReportAllocs()
+	for b.Loop() {
+		churnSubscribers(b, topic)
+	}
+	var live, released runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&live)
+	runtime.KeepAlive(topic)
+	runtime.GC()
+	runtime.ReadMemStats(&released)
+	b.ReportMetric(float64(live.HeapAlloc)-float64(released.HeapAlloc), "retained-B")
+}
+
+func churnSubscribers(b *testing.B, topic *bus.Topic[int]) {
+	ctx, cancel := context.WithTimeout(b.Context(), 5*time.Second)
+	defer cancel()
+	var channels [256]<-chan int
+	var cancels [256]context.CancelFunc
+	for i := range channels {
+		sub, unsubscribe := context.WithCancel(ctx)
+		channels[i] = topic.Subscribe(sub)
+		cancels[i] = unsubscribe
+	}
+	topic.Publish(7)
+	for i := len(channels) - 1; i >= 0; i-- {
+		cancels[i]()
+		checkUnsubscribed(b, ctx, channels[i], i)
+	}
+}
+
+func checkUnsubscribed(b *testing.B, ctx context.Context, ch <-chan int, i int) {
+	select {
+	case v := <-ch:
+		if v != 7 {
+			b.Fatalf("subscriber %d got %d, want 7", i, v)
+		}
+	case <-ctx.Done():
+		b.Fatal(ctx.Err())
+	}
+	select {
+	case _, ok := <-ch:
+		if ok {
+			b.Fatalf("subscriber %d received an extra event", i)
+		}
+	case <-ctx.Done():
+		b.Fatal(ctx.Err())
+	}
+}

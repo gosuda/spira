@@ -66,7 +66,7 @@ func (row *entityRow[E, K]) insert(ctx context.Context) error {
 		}
 		*r.keyOf(row.entity) = key
 	} else {
-		r.insertExplicit(ctx, query, args)?
+		db.Exec(ctx, r.session.tx, query, args...)?
 	}
 	if r.version >= 0 {
 		version := r.columns[r.version].integer
@@ -84,62 +84,82 @@ func (row *entityRow[E, K]) insert(ctx context.Context) error {
 
 func (row *entityRow[E, K]) insertStatement(generated bool) (string, []any) {
 	r := row.table
-	d := r.session.dialect
-	var names, params, statement strings.Builder
+	cached := &r.explicitSQL
+	omit := -1
+	if generated {
+		cached = &r.generatedSQL
+		omit = r.key
+	}
 	args := make([]any, 0, len(r.columns))
 	for i, column := range r.columns {
-		if generated && i == r.key {
+		if i == omit {
 			continue
 		}
-		if len(args) != 0 {
-			names.WriteString(", ")
-			params.WriteString(", ")
-		}
-		names.WriteString(column.quoted)
-		appendPlaceholder(&params, d, len(args)+1)
 		if i == r.version {
 			args = append(args, int64(1))
 		} else {
 			args = append(args, column.value(row.entity))
 		}
 	}
+	if *cached == "" {
+		*cached = r.insertSQL(omit)
+	}
+	return *cached, args
+}
+
+func (r *MappedTable[E, K]) insertSQL(omit int) string {
+	d := r.session.dialect
+	generated := omit == r.key
+	var statement strings.Builder
 	statement.WriteString("INSERT INTO ")
 	statement.WriteString(r.name)
-	if len(args) != 0 {
-		statement.WriteString(" (")
-		statement.WriteString(names.String())
+	count := 0
+	for i, column := range r.columns {
+		if i == omit {
+			continue
+		}
+		if count == 0 {
+			statement.WriteString(" (")
+		} else {
+			statement.WriteString(", ")
+		}
+		statement.WriteString(column.quoted)
+		count++
+	}
+	if count != 0 {
 		statement.WriteByte(')')
 	}
-	if _, sqlServer := d.(db.MSSQL); generated && sqlServer {
+	_, sqlServer := d.(db.MSSQL)
+	if generated && sqlServer {
 		statement.WriteString(" OUTPUT INSERTED.")
 		statement.WriteString(r.columns[r.key].quoted)
 	}
-	appendInsertValues(&statement, d, params.String(), len(args))
+	appendInsertValues(&statement, d, count)
 	if _, postgres := d.(db.Postgres); generated && postgres {
 		statement.WriteString(" RETURNING ")
 		statement.WriteString(r.columns[r.key].quoted)
 	}
-	return statement.String(), args
+	if !generated && sqlServer {
+		return r.explicitMSSQL(statement.String())
+	}
+	return statement.String()
 }
 
-func appendInsertValues(query *strings.Builder, d db.Dialect, params string, count int) {
+func appendInsertValues(query *strings.Builder, d db.Dialect, count int) {
 	if count != 0 {
 		query.WriteString(" VALUES (")
-		query.WriteString(params)
+		for i := range count {
+			if i != 0 {
+				query.WriteString(", ")
+			}
+			appendPlaceholder(query, d, i+1)
+		}
 		query.WriteByte(')')
 	} else if _, mysql := d.(db.MySQL); mysql {
 		query.WriteString(" () VALUES ()")
 	} else {
 		query.WriteString(" DEFAULT VALUES")
 	}
-}
-
-func (r *MappedTable[E, K]) insertExplicit(ctx context.Context, query string, args []any) error {
-	if _, sqlServer := r.session.dialect.(db.MSSQL); sqlServer {
-		query = r.explicitMSSQL(query)
-	}
-	db.Exec(ctx, r.session.tx, query, args...)?
-	return nil
 }
 
 func (r *MappedTable[E, K]) explicitMSSQL(insert string) string {

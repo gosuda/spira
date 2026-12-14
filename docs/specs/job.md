@@ -147,6 +147,8 @@ func Faults() []*fault.Error
 - `TestSchedulerSkipsTicksDuringRun` proves the skip count and that a skipped tick is not kept.
 - `TestSchedulerRecoversJobPanic` proves that a run panic is logged with the job name and that ticks continue.
 - `TestQueueBackpressure` proves that a full queue waits and then returns the context deadline.
+- `TestQueueDrainDeliversLastSendAfterEmptyCheck` proves that the queue processes the last accepted item exactly once during shutdown.
+- `TestQueueStopWakesDrainWhenLastSenderLeaves` proves that waiting workers exit when the last sender finishes.
 - `TestQueueDrainsAfterStartContextCancel` proves that cancel of the `Start` context does not drop accepted items.
 - `TestQueueHandlerErrorDoesNotStopQueue` proves that a handler error does not stop the queue.
 - `TestQueueRecoversHandlerPanic` proves that a handler panic does not stop the queue.

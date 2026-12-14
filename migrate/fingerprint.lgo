@@ -22,8 +22,9 @@ func fingerprint(ctx context.Context, p *db.Pool) (string, error) {
 	}
 	defer rows.Close()?
 	var parts []string
+	var scanner fingerprintScanner
 	for rows.Next() {
-		line, err := scanFingerprintRow(rows)
+		line, err := scanner.scan(rows)
 		if err != nil {
 			return "", err
 		}
@@ -36,21 +37,28 @@ func fingerprint(ctx context.Context, p *db.Pool) (string, error) {
 	return strings.Join(parts, "\n"), nil
 }
 
-func scanFingerprintRow(rows *sql.Rows) (string, error) {
+type fingerprintScanner struct {
+	vals []sql.NullString
+	ptrs []any
+}
+
+func (s *fingerprintScanner) scan(rows *sql.Rows) (string, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return "", ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint columns: %w", err))
 	}
-	vals := make([]sql.NullString, len(cols))
-	ptrs := make([]any, len(cols))
-	for i := range vals {
-		ptrs[i] = &vals[i]
+	if len(s.vals) != len(cols) {
+		s.vals = make([]sql.NullString, len(cols))
+		s.ptrs = make([]any, len(cols))
+		for i := range s.vals {
+			s.ptrs[i] = &s.vals[i]
+		}
 	}
-	if err := rows.Scan(ptrs...); err != nil {
+	if err := rows.Scan(s.ptrs...); err != nil {
 		return "", ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint scan: %w", err))
 	}
 	var b strings.Builder
-	for i, v := range vals {
+	for i, v := range s.vals {
 		if i > 0 {
 			b.WriteByte('|')
 		}

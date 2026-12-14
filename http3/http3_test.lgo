@@ -1486,7 +1486,7 @@ func startH3DuringConflict(ctx context.Context, p *h3ConflictProbe) error {
 	}
 }
 
-func releaseH3Conflict(ctx context.Context, p *h3ConflictProbe) error {
+func releaseH3Conflict(ctx context.Context, p *h3ConflictProbe, tcp net.Listener) error {
 	synctest.Wait()
 	select {
 	case err := <-p.result:
@@ -1495,6 +1495,9 @@ func releaseH3Conflict(ctx context.Context, p *h3ConflictProbe) error {
 		}
 		return fmt.Errorf("start returned before the UDP port was released: %w", err)
 	default:
+	}
+	if err := tcp.Close(); err != nil {
+		return fmt.Errorf("release TCP port: %w", err)
 	}
 	if err := p.packet.Close(); err != nil {
 		return fmt.Errorf("release UDP port: %w", err)
@@ -1510,26 +1513,18 @@ func releaseH3Conflict(ctx context.Context, p *h3ConflictProbe) error {
 	}
 }
 
-func driveTransientH3Start(ctx context.Context, p *h3ConflictProbe) error {
+func driveTransientH3Start(ctx context.Context, p *h3ConflictProbe, tcp net.Listener) error {
 	go group (ctx) {
 		go startH3DuringConflict(ctx, p)
-		go releaseH3Conflict(ctx, p)
+		go releaseH3Conflict(ctx, p, tcp)
 	}
 	return nil
 }
 
 func TestH3StartSucceedsAfterTransientUDPConflict(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		packet, err := net.ListenPacket("udp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("occupy UDP port: %v", err)
-			return
-		}
-		defer func() {
-			if err := packet.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				t.Errorf("close UDP port: %v", err)
-			}
-		}()
+		tcp, packet := bindH3CallerSockets(t)
+		defer closeH3CallerSockets(t, tcp, packet)
 		addr := packet.LocalAddr().String()
 		cert, _ := testCert(t)
 		server := &http3.Server{Addr: addr, Router: web.NewRouter(), TLS: &tls.Config{Certificates: []tls.Certificate{cert}}, H3: true}
@@ -1537,7 +1532,7 @@ func TestH3StartSucceedsAfterTransientUDPConflict(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		probe := &h3ConflictProbe{server: server, packet: packet, result: make(chan error, 1)}
-		if err := driveTransientH3Start(ctx, probe); err != nil {
+		if err := driveTransientH3Start(ctx, probe, tcp); err != nil {
 			t.Fatalf("transient UDP conflict: %v", err)
 			return
 		}
@@ -1576,22 +1571,18 @@ func TestH3StartUDPConflictHonorsContext(t *testing.T) {
 
 func TestH3StartReleasesUDPAfterTCPConflict(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		tcp, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("occupy TCP port: %v", err)
-			return
-		}
-		defer func() {
-			if err := tcp.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				t.Errorf("close TCP port: %v", err)
-			}
-		}()
+		tcp, packet := bindH3CallerSockets(t)
+		defer closeH3CallerSockets(t, tcp, packet)
 		addr := tcp.Addr().String()
 		cert, _ := testCert(t)
 		server := &http3.Server{Addr: addr, Router: web.NewRouter(), TLS: &tls.Config{Certificates: []tls.Certificate{cert}}, H3: true, ShutdownGrace: 2 * time.Second}
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
-		err = server.Start(ctx)
+		if err := packet.Close(); err != nil {
+			t.Fatalf("release UDP port: %v", err)
+			return
+		}
+		err := server.Start(ctx)
 		if err == nil {
 			defer stopH3Server(t, server)
 			t.Fatal("Start over an occupied TCP port succeeded")
