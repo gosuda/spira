@@ -30,17 +30,15 @@ type routeList struct {
 	items sync.Locked[[]RouteInfo]
 }
 
-type routeSnapshot struct {
-	serve http.HandlerFunc
-}
-
 type routeCell struct {
 	handler Handler
-	current sync.Hot[routeSnapshot]
+	current sync.Locked[http.HandlerFunc]
 }
 
 func (c *routeCell) ServeHTTP(w http.ResponseWriter, req *http.Request) {
-	c.current.Load().serve(w, req)
+	var serve http.HandlerFunc
+	c.current.WithLock(func(cur *http.HandlerFunc) { serve = *cur })
+	serve(w, req)
 }
 
 type Router struct {
@@ -83,7 +81,8 @@ func (r *Router) Use(stages ...Stage) {
 			r.unmatched.WithLock(func(u *func(c *Context)) { *u = chain(r, now, delegateUnrouted) })
 		}
 		for _, cell := range cells {
-			cell.current.Store(served(r.rootRouter(), now, cell.handler))
+			fresh := served(r.rootRouter(), now, cell.handler)
+			cell.current.WithLock(func(cur *http.HandlerFunc) { *cur = fresh })
 		}
 	})
 }
@@ -109,7 +108,8 @@ func (r *Router) remember(h Handler) *routeCell {
 			now = append(now, (*list)...)
 			r.registered.WithLock(func(registered *[]*routeCell) { *registered = append(*registered, cell) })
 		})
-		cell.current.Store(served(r.rootRouter(), now, h))
+		fresh := served(r.rootRouter(), now, h)
+		cell.current.WithLock(func(cur *http.HandlerFunc) { *cur = fresh })
 	})
 	return cell
 }
@@ -173,11 +173,11 @@ func delegateUnrouted(c *Context) (Reply, error) {
 	return Delegate{To: unrouted}, nil
 }
 
-func served(root *Router, stages []Stage, h Handler) *routeSnapshot {
+func served(root *Router, stages []Stage, h Handler) http.HandlerFunc {
 	run := chain(root, stages, h)
-	return &routeSnapshot{serve: func(w http.ResponseWriter, req *http.Request) {
+	return func(w http.ResponseWriter, req *http.Request) {
 		run(newContext(w, req, root))
-	}}
+	}
 }
 
 func chain(root *Router, stages []Stage, h Handler) func(c *Context) {

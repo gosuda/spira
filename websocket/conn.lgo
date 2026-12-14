@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	stdsync "sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -39,12 +38,18 @@ type Conn struct {
 	stream *connectStream?
 	engine *engine
 	subprotocol string
-	closed atomic.Bool
+	closed sync.Locked[bool]
 	writes sync.Locked[frameWriter]
 }
 
 type frameWriter struct {
 	header [10]byte
+}
+
+func (c *Conn) isClosed() bool {
+	var closed bool
+	c.closed.WithLock(func(state *bool) { closed = *state })
+	return closed
 }
 
 func closedErr(err error) error {
@@ -370,7 +375,7 @@ func ParseClose(payload []byte) (uint16, string, error) {
 }
 
 func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err error) {
-	if c.closed.Load() {
+	if c.isClosed() {
 		return 0, nil, ErrClosed.Err()
 	}
 	if c.stream != nil && ctx.Done() != nil {
@@ -445,7 +450,7 @@ func (c *Conn) receiveClose(ctx context.Context, payload []byte) (Kind, []byte, 
 }
 
 func (c *Conn) failClosed(ctx context.Context, cause error) error {
-	if c.closed.Load() {
+	if c.isClosed() {
 		if cerr := c.closeConn(); cerr != nil {
 			return errors.Join(ErrClosed, cerr)
 		}
@@ -599,7 +604,12 @@ func (c *Conn) Close() error {
 }
 
 func (c *Conn) closeConn() error {
-	if c.closed.Swap(true) {
+	var sealed bool
+	c.closed.WithLock(func(state *bool) {
+		sealed = *state
+		*state = true
+	})
+	if sealed {
 		return nil
 	}
 	if err := c.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -609,7 +619,7 @@ func (c *Conn) closeConn() error {
 }
 
 func (c *Conn) readDeadline(ctx context.Context) error {
-	if c.closed.Load() {
+	if c.isClosed() {
 		return ErrClosed.Err()
 	}
 	deadline, ok := ctx.Deadline()
@@ -623,7 +633,7 @@ func (c *Conn) readDeadline(ctx context.Context) error {
 }
 
 func (c *Conn) writeDeadline(ctx context.Context) error {
-	if c.closed.Load() {
+	if c.isClosed() {
 		return ErrClosed.Err()
 	}
 	// A stream write timeout can cancel the request context. Let the operation
