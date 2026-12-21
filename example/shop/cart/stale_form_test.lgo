@@ -1,0 +1,56 @@
+package cart_test
+
+import (
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func TestStaleRemoveKeepsReplacement(t *testing.T) {
+	for _, product := range []string{"2", "1"} {
+		t.Run(product, func(t *testing.T) {
+			pool := openPool(t)
+			if pool == nil {
+				return
+			}
+			router := testRouter(pool)
+			added := postForm(t, router, "/cart/items", formCall{values: addValues("1", "1")})
+			if added.Code != http.StatusSeeOther {
+				t.Fatalf("initial add status = %d", added.Code)
+				return
+			}
+			cookies := added.Result().Cookies()
+			action := regexp.MustCompile(`action="(/cart/items/[0-9]+/remove)"`)
+			removeURL := func() string {
+				page := getWith(t, router, "/cart", cookies)
+				match := action.FindStringSubmatch(page.Body.String())
+				if page.Code != http.StatusOK || len(match) != 2 {
+					t.Fatalf("cart response %d has no remove action", page.Code)
+					return ""
+				}
+				return match[1]
+			}
+			checkCount := func(count string) {
+				got := getWith(t, router, "/api/cart/count", cookies)
+				if got.Code != http.StatusOK || strings.TrimSpace(got.Body.String()) != `{"count":`+count+`}` {
+					t.Fatalf("cart count returned %d %q, want %s", got.Code, got.Body.String(), count)
+				}
+			}
+			first := removeURL()
+			postForm(t, router, first, formCall{cookies: cookies})
+			checkCount("0")
+			next := postForm(t, router, "/cart/items", formCall{values: addValues(product, "3"), cookies: cookies})
+			if next.Code != http.StatusSeeOther {
+				t.Fatalf("replacement add status = %d", next.Code)
+				return
+			}
+			current := removeURL()
+			checkCount("3")
+			postForm(t, router, first, formCall{cookies: cookies})
+			checkCount("3")
+			postForm(t, router, current, formCall{cookies: cookies})
+			checkCount("0")
+		})
+	}
+}

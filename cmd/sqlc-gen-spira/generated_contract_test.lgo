@@ -1,0 +1,176 @@
+package main_test
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	sqlcgen "github.com/gosuda/spira/cmd/sqlc-gen-spira"
+)
+
+func TestGeneratedMoodValidity(t *testing.T) {
+	req := loadRequest(t, "types-postgresql")
+	req.Queries = nil
+	req.PluginOptions = pluginOptions(t, map[string]any{"package": "store"})
+	checkGeneratedContract(t, req, `package contract_test
+
+import (
+	"testing"
+
+	"example.com/spira-sqlc-runtime/store"
+)
+
+func TestMood(t *testing.T) {
+	for _, value := range []store.PublicMood{store.PublicMoodSad, store.PublicMoodOk, store.PublicMoodHappy} {
+		if !value.Valid() {
+			t.Errorf("declared mood %q is invalid", value)
+		}
+	}
+	if store.PublicMood("missing").Valid() {
+		t.Error("unknown mood is valid")
+	}
+}
+`)
+}
+
+func TestGeneratedKeyWithoutAlias(t *testing.T) {
+	req := loadRequest(t, "sqlite")
+	req.Queries = nil
+	req.PluginOptions = pluginOptions(t, map[string]any{
+		"package": "store",
+		"tables": map[string]any{
+			"items": map[string]any{"type": "Item", "key": "id"},
+		},
+	})
+	checkGeneratedContract(t, req, `package contract_test
+
+import (
+	"testing"
+
+	"github.com/gosuda/spira/orm"
+
+	"example.com/spira-sqlc-runtime/store"
+)
+
+func TestKey(t *testing.T) {
+	var table orm.Table[store.Item, int64] = store.ItemTable
+	if table.Key != "id" || table.Name != "items" {
+		t.Fatalf("unexpected table metadata %+v", table)
+	}
+}
+`)
+}
+
+func TestGeneratedOuterJoinRow(t *testing.T) {
+	req := loadRequest(t, "sqlite")
+	req.PluginOptions = pluginOptions(t, map[string]any{"package": "store"})
+	items := sqlcgen.Identifier{Name: "items"}
+	id := sqlcgen.Column{Name: "id", Type: sqlcgen.Identifier{Name: "INTEGER"}, Table: items, NotNull: true}
+	name := sqlcgen.Column{Name: "name", Type: sqlcgen.Identifier{Name: "TEXT"}, Table: items, NotNull: true}
+	picks := sqlcgen.Identifier{Name: "picks"}
+	itemID := sqlcgen.Column{Name: "item_id", Type: id.Type, Table: picks, NotNull: true}
+	req.Catalog.Schemas[0].Tables = []sqlcgen.Table{
+		{Rel: items, Columns: []sqlcgen.Column{id, name}},
+		{Rel: picks, Columns: []sqlcgen.Column{itemID}},
+	}
+	const projection = "SELECT items.id, items.name FROM picks "
+	const predicate = " JOIN items ON items.id = picks.item_id ORDER BY picks.item_id"
+	inner := sqlcgen.Query{Name: "Matched", Cmd: ":many", Filename: "picks.sql",
+		Text: projection + "INNER" + predicate, Columns: []sqlcgen.Column{id, name}}
+	id.NotNull = false
+	name.NotNull = false
+	outer := sqlcgen.Query{Name: "AllPicks", Cmd: ":many", Filename: "picks.sql",
+		Text: projection + "LEFT" + predicate, Columns: []sqlcgen.Column{id, name}}
+	req.Queries = []sqlcgen.Query{inner, outer}
+	requireFields(t, queryFile(t, req, "picks.sql.lgo"), "AllPicksRow", []wantField{
+		{"ID", "int64?"}, {"Name", "string?"},
+	})
+	checkGeneratedContract(t, req, `package contract_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	_ "modernc.org/sqlite"
+
+	"example.com/spira-sqlc-runtime/store"
+)
+
+func TestJoin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	pool, err := db.Open("sqlite", "file:pick-joins?mode=memory&cache=shared")
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	if pool == nil {
+		t.Fatal("db.Open returned no pool")
+		return
+	}
+	defer func() {
+		if err := pool.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, stmt := range []string{
+		"CREATE TABLE items(id INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL)",
+		"CREATE TABLE picks(item_id INTEGER NOT NULL)",
+		"INSERT INTO picks VALUES (10),(20)",
+		"INSERT INTO items VALUES (10,'red')",
+	} {
+		if _, err := pool.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+			return
+		}
+	}
+	matched, err := store.Matched(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	if len(matched) != 1 || matched[0].ID != 10 || matched[0].Name != "red" {
+		t.Fatalf("inner join returned %+v", matched)
+		return
+	}
+	all, err := store.AllPicks(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	if len(all) != 2 || (all[0].ID ?? 0) != 10 || (all[0].Name ?? "") != "red" ||
+		all[1].ID != nil || all[1].Name != nil {
+		t.Fatalf("left join returned %+v", all)
+	}
+}
+`)
+}
+
+func checkGeneratedContract(t *testing.T, req *sqlcgen.Request, test string) {
+	t.Helper()
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	defer cancel()
+	if err := runGeneratedContract(ctx, dir, generateFiles(t, req), test); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func runGeneratedContract(ctx context.Context, dir string, files []sqlcgen.File, test string) error {
+	root := filepath.Abs(filepath.Join("..", ".."))?
+	configureSQLcSQLite(ctx, root, dir)?
+	store := filepath.Join(dir, "store")
+	os.Mkdir(store, 0o755)?
+	for _, file := range files {
+		os.WriteFile(filepath.Join(store, file.Name), file.Contents, 0o644)?
+	}
+	os.WriteFile(filepath.Join(dir, "contract_test.lgo"), []byte(test), 0o644)?
+	cmd := exec.CommandContext(ctx, "logos", "test", "-race", "-count=1", ".")
+	cmd.Dir = dir
+	return runSQLcSQLiteCommand(cmd)
+}

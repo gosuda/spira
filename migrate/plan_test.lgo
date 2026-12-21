@@ -1,0 +1,109 @@
+package migrate_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/migrate"
+)
+
+func TestRollbackChecksWholePlanBeforeFirstDown(t *testing.T) {
+	steps := []migrate.Step{
+		{Name: "a", Up: "CREATE TABLE a (id INTEGER)", Down: "DROP TABLE a"},
+		{Name: "b", Up: "CREATE TABLE b (id INTEGER)", Down: "DROP TABLE b"},
+		{Name: "c", Up: "CREATE TABLE c (id INTEGER)", Down: "DROP TABLE c"},
+	}
+	for _, count := range []int{1, 2} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			pool := openPool(t)
+			if err := migrate.Apply(ctx, pool, steps); err != nil {
+				t.Fatal(err)
+				return
+			}
+			if _, err := db.Exec(ctx, pool, "INSERT INTO c VALUES (42)"); err != nil {
+				t.Fatal(err)
+				return
+			}
+			before := sqliteSchemaSnapshot(t, pool)
+			incomplete := []migrate.Step{steps[0], steps[2]}
+			if err := migrate.Rollback(ctx, pool, incomplete, count); !errors.Is(err, migrate.ErrOrderMismatch) {
+				t.Errorf("Rollback(%d) = %v, want migrate.ErrOrderMismatch", count, err)
+			}
+			if after := sqliteSchemaSnapshot(t, pool); !slices.Equal(before, after) {
+				t.Errorf("schema changed from %+v to %+v", before, after)
+			}
+			if got := storedNames(t, pool); !slices.Equal(got, []string{"a", "b", "c"}) {
+				t.Errorf("applied steps = %v, want a b c", got)
+			}
+			id, err := db.One[int64](ctx, pool, "SELECT id FROM c")
+			if err != nil {
+				t.Fatal(err)
+				return
+			}
+			if (id ?? -1) != 42 {
+				t.Fatalf("row after refusal = %v, want 42", id)
+				return
+			}
+			if err := migrate.Rollback(ctx, pool, steps, 1); err != nil {
+				t.Fatal(err)
+				return
+			}
+			if got := storedNames(t, pool); !slices.Equal(got, []string{"a", "b"}) {
+				t.Fatalf("applied steps after complete plan = %v, want a b", got)
+			}
+			if got := tableNames(t, pool); !slices.Equal(got, []string{"a", "b", "spira_migrations"}) {
+				t.Fatalf("tables after complete plan = %v", got)
+			}
+		})
+	}
+}
+
+func TestMigrationFilenameOrderSurvivesLedgerRoundTrip(t *testing.T) {
+	files := fstest.MapFS{
+		"001-a.up.sql":   &fstest.MapFile{Data: []byte("CREATE TABLE first_step (id INTEGER)")},
+		"001-a.down.sql": &fstest.MapFile{Data: []byte("DROP TABLE first_step")},
+		"001.up.sql":     &fstest.MapFile{Data: []byte("CREATE TABLE last_step (id INTEGER)")},
+		"001.down.sql":   &fstest.MapFile{Data: []byte("DROP TABLE last_step")},
+	}
+	steps, err := migrate.Load(files)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	if len(steps) != 2 || steps[0].Name != "001-a" || steps[1].Name != "001" {
+		t.Fatalf("Load = %+v, want 001-a before 001", steps)
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := openPool(t)
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Errorf("reapply same files: %v", err)
+	}
+	reordered := []migrate.Step{steps[1], steps[0]}
+	if err := migrate.Apply(ctx, pool, reordered); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Errorf("reordered Apply = %v, want migrate.ErrOrderMismatch", err)
+	}
+	if err := migrate.Rollback(ctx, pool, steps, 1); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if got := storedNames(t, pool); !slices.Equal(got, []string{"001-a"}) {
+		t.Errorf("applied steps = %v, want 001-a", got)
+	}
+	if got := tableNames(t, pool); !slices.Equal(got, []string{"first_step", "spira_migrations"}) {
+		t.Errorf("tables after rollback = %v", got)
+	}
+}

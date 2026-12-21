@@ -1,0 +1,73 @@
+package orm_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/orm"
+)
+
+type duplicateNameItem struct {
+	ID      itemID `col:"id"`
+	First   string `col:"name"`
+	Second  string `col:"name"`
+	Version int64  `col:"version"`
+}
+
+type duplicateVersionItem struct {
+	ID     itemID `col:"id"`
+	Name   string `col:"name"`
+	First  int64  `col:"version"`
+	Second int64  `col:"version"`
+}
+
+func TestFlushRejectsDuplicateColumnsBeforeInsert(t *testing.T) {
+	names := orm.Table[duplicateNameItem, itemID]{Name: "orm_items", Key: "id", Version: "version"}
+	versions := orm.Table[duplicateVersionItem, itemID]{Name: "orm_items", Key: "id", Version: "version"}
+	for _, tc := range []struct {
+		name string
+		add  func(*orm.Session)
+	}{
+		{"explicit", func(s *orm.Session) {
+			orm.Add(s, names, &duplicateNameItem{ID: 7, First: "alpha", Second: "beta"})
+		}},
+		{"generated", func(s *orm.Session) {
+			orm.Add(s, names, &duplicateNameItem{First: "alpha", Second: "beta"})
+		}},
+		{"version", func(s *orm.Session) {
+			orm.Add(s, versions, &duplicateVersionItem{ID: 7, Name: "alpha", First: 3, Second: 4})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			pool := sqlitePool(t)
+			if err := exec(ctx, pool, "CREATE TABLE orm_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL, version INTEGER NOT NULL)"); err != nil {
+				t.Fatal(err)
+				return
+			}
+			if err := exec(ctx, pool, "CREATE TRIGGER forbid_insert BEFORE INSERT ON orm_items BEGIN SELECT RAISE(ABORT, 'unexpected insert'); END"); err != nil {
+				t.Fatal(err)
+				return
+			}
+			_, err := orm.InSession[int](ctx, pool, func(s *orm.Session) (int, error) {
+				tc.add(s)
+				return 0, s.Flush(ctx)
+			})
+			if !errors.Is(err, db.ErrShapeMismatch) {
+				t.Errorf("flush error = %v, want db.ErrShapeMismatch before SQL execution", err)
+			}
+			count, countErr := db.One[int64](ctx, pool, "SELECT COUNT(*) FROM orm_items")
+			if countErr != nil {
+				t.Fatal(countErr)
+				return
+			}
+			if (count ?? -1) != 0 {
+				t.Fatalf("row count = %v, want zero", count)
+			}
+		})
+	}
+}
