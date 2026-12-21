@@ -1,0 +1,9 @@
+SQLite 3.54.1
+SQLStore.Active query schedule, message IDs {
+  before: [ 'old' ],
+  mixed: [ 'old', 'summary' ],
+  after: [ 'summary' ]
+}
+Migration ordering { plan: [ '001-a', '001' ], ledger: [ '001', '001-a' ] }
+Duplicate column insert { stored: 'alpha' }
+Private memory, table t on connection 2 false

@@ -1,0 +1,8 @@
+libxml2 2.14.6
+textarea slots=0 literal=True
+TEXTAREA slots=0 literal=True
+title slots=0 literal=True
+TITLE slots=0 literal=True
+script slots=0 literal=True
+style slots=0 literal=True
+div slots=1 literal=False

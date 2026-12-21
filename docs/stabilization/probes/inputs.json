@@ -1,0 +1,18 @@
+{
+  "ai/session/sql.lgo": "5a93ca9012611b09544561f72b5dd47791cb4e08",
+  "cmd/spira/templates/frontend-src-adapters-wasm.ts.tmpl": "39a0d3a8441364c14870cd5f61afad32a9771435",
+  "cmd/spira/templates/frontend-src-island.ts.tmpl": "32dd5583133a4ce4f50581957acfdc03b38943a1",
+  "cmd/spira/templates/frontend-src-slots.ts.tmpl": "41bb957771bb3868c3309bbdbf402d12e0264dc5",
+  "example/shop/db/migrations/0001_create_products.up.sql": "aff6a7fb6e8a6fb6891f8b5d281f7b5ae9e61a06",
+  "example/shop/db/migrations/0002_create_users.up.sql": "3acf62f4ff57ab4a00193b39744c69eb569697d9",
+  "example/shop/db/migrations/0003_create_sessions.up.sql": "c7979a6b1205c9821219ee684a64ba3c7d47869d",
+  "example/shop/db/migrations/0004_create_cart_items.up.sql": "dc72c2b25b7b4dc47f841666f7f000de4bbd9184",
+  "example/shop/db/migrations/0005_create_orders.up.sql": "f93bf5883628d270c719df4a50c7d5bf1fd95d18",
+  "example/shop/db/migrations/0006_create_order_lines.up.sql": "9d6d82348c3e1c29b3b4efc71e1c1d273caf67be",
+  "example/shop/db/migrations/0007_add_order_note.up.sql": "40fce7330977fc1ea9a3c8e04b7c4adf31f07305",
+  "example/shop/db/queries/cart.sql": "31263906f730f3e2ef1bcfdb8bc8c13aecbfffb2",
+  "example/shop/db/store/cart.sql.lgo": "c4171fb236be0c051a2271523621abc9df27871a",
+  "frontend/src/adapters/wasm.ts": "651267973279864a434ddc9d1952ebd1214981f1",
+  "frontend/src/island.ts": "7e41a4174a8308fcebfce7959976e5da93f36919",
+  "frontend/src/slots.ts": "41bb957771bb3868c3309bbdbf402d12e0264dc5"
+}
