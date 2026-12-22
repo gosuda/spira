@@ -6,9 +6,10 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"logos/sync"
 
 	"github.com/gosuda/spira/client"
 	"github.com/gosuda/spira/resilience"
@@ -18,13 +19,15 @@ func TestInterruptedCallerFaultKeepsStatus(t *testing.T) {
 	for _, media := range []string{"text/plain", "application/problem+json"} {
 		t.Run(media, func(t *testing.T) {
 			guard := newRequestGuard(t)
-			var calls atomic.Int64
+			var calls sync.Locked[int64]
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !guard.admit(r) {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
-				calls.Add(1)
+				calls.WithLock(func(p *int64) {
+					*p = *p + 1
+				})
 				if r.URL.Path == "/ok" {
 					serveJSON(t, http.StatusOK, `{"ok":true}`)(w, r)
 					return
@@ -52,8 +55,12 @@ func TestInterruptedCallerFaultKeepsStatus(t *testing.T) {
 				t.Fatal(err)
 				return
 			}
-			if !value.Ok || calls.Load() != 3 {
-				t.Fatalf("control = %+v after %d calls, want success after 3", value, calls.Load())
+			var callCount int64
+			calls.WithLock(func(p *int64) {
+				callCount = *p
+			})
+			if !value.Ok || callCount != 3 {
+				t.Fatalf("control = %+v after %d calls, want success after 3", value, callCount)
 			}
 		})
 	}
