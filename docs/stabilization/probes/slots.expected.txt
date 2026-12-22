@@ -1,0 +1,10 @@
+frontend/src/slots.ts
+siblings 128 { queries: 128, entries: 16384, reads: 8256, moves: 128 }
+siblings 256 { queries: 256, entries: 65536, reads: 32896, moves: 256 }
+levels 2 parent first { remaining: 0, last: 1 } child first { remaining: 1, last: 'pending' }
+levels 3 parent first { remaining: 0, last: 2 } child first { remaining: 2, last: 'pending' }
+cmd/spira/templates/frontend-src-slots.ts.tmpl
+siblings 128 { queries: 128, entries: 16384, reads: 8256, moves: 128 }
+siblings 256 { queries: 256, entries: 65536, reads: 32896, moves: 256 }
+levels 2 parent first { remaining: 0, last: 1 } child first { remaining: 1, last: 'pending' }
+levels 3 parent first { remaining: 0, last: 2 } child first { remaining: 2, last: 'pending' }

@@ -1,0 +1,17 @@
+no compaction {
+  current: [ 'old', 'reply' ],
+  trimmed: [ 'old', 'reply' ],
+  single: [ 'old', 'reply' ]
+}
+one boundary { current: [ 'old', 'a' ], trimmed: [ 'a' ], single: [ 'a' ] }
+empty summary { current: [ 'old' ], trimmed: [], single: [] }
+empty then reply {
+  current: [ 'old', 'reply' ],
+  trimmed: [ 'reply' ],
+  single: [ 'reply' ]
+}
+two boundaries {
+  current: [ 'old', 'a', 'b', 'reply' ],
+  trimmed: [ 'b', 'reply' ],
+  single: [ 'b', 'reply' ]
+}

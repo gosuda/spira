@@ -1,0 +1,28 @@
+Workspace {
+  ids: [ 'spira-wasm-1', 'spira-wasm-1', 'ticker', '' ],
+  'props "{}"': [ 1, 0, 0 ],
+  'props "{,"': [ 0, 1, 1 ],
+  'props ""': [ 1, 0, 0 ],
+  detachDuring: 0,
+  detachAfter: 1,
+  '9007199254740991': '{"initial":9007199254740991}',
+  '9007199254740993': '{"initial":9007199254740992}',
+  '9223372036854775807': '{"initial":9223372036854776000}',
+  loader: [ 1, 1, 0 ],
+  badHandle: [ 0, 1, 0 ],
+  start: [ 0, 0, 1 ]
+}
+Scaffold template {
+  ids: [ 'spira-wasm-1', 'spira-wasm-1', 'ticker', '' ],
+  'props "{}"': [ 1, 0, 0 ],
+  'props "{,"': [ 0, 1, 1 ],
+  'props ""': [ 1, 0, 0 ],
+  detachDuring: 0,
+  detachAfter: 1,
+  '9007199254740991': '{"initial":9007199254740991}',
+  '9007199254740993': '{"initial":9007199254740992}',
+  '9223372036854775807': '{"initial":9223372036854776000}',
+  loader: [ 1, 1, 0 ],
+  badHandle: [ 0, 1, 0 ],
+  start: [ 0, 0, 1 ]
+}
