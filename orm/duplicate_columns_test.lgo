@@ -1,3 +1,5 @@
+//go:build stabilization
+
 package orm_test
 
 import (

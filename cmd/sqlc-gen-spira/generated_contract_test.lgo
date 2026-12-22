@@ -1,3 +1,5 @@
+//go:build stabilization
+
 package main_test
 
 import (
@@ -88,7 +90,10 @@ func TestGeneratedOuterJoinRow(t *testing.T) {
 	requireFields(t, queryFile(t, req, "picks.sql.lgo"), "AllPicksRow", []wantField{
 		{"ID", "int64?"}, {"Name", "string?"},
 	})
-	checkGeneratedContract(t, req, `package contract_test
+	checkGeneratedContract(t, req, outerJoinContract)
+}
+
+const outerJoinContract = `package contract_test
 
 import (
 	"context"
@@ -148,8 +153,7 @@ func TestJoin(t *testing.T) {
 		t.Fatalf("left join returned %+v", all)
 	}
 }
-`)
-}
+`
 
 func checkGeneratedContract(t *testing.T, req *sqlcgen.Request, test string) {
 	t.Helper()

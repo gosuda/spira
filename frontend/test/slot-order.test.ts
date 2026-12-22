@@ -9,7 +9,9 @@ for (const [order, templates] of [
 	["parent first", outer + inner],
 	["child first", inner + outer],
 ] as const) {
-	test(`resolve existing nested slot templates, ${order}`, async () => {
+	test.runIf(
+		order === "parent first" || import.meta.env.MODE === "stabilization",
+	)(`resolve existing nested slot templates, ${order}`, async () => {
 		const root = document.createElement("div");
 		root.innerHTML = `<spira-slot id="${parent}">wait</spira-slot>${templates}`;
 		installSlotMover(root);
