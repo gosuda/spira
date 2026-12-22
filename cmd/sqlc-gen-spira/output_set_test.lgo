@@ -1,0 +1,58 @@
+//go:build stabilization
+
+package main_test
+
+import (
+	"strings"
+	"testing"
+
+	sqlcgen "github.com/gosuda/spira/cmd/sqlc-gen-spira"
+)
+
+func TestGeneratedOutputNames(t *testing.T) {
+	for _, tc := range []struct {
+		left  string
+		right string
+		want  int
+	}{
+		{"models.sql", "other.sql", 0},
+		{"one/list.sql", "two/list.sql", 0},
+		{"a.sql", "a.sql", 2},
+		{"a.sql", "b.sql", 3},
+	} {
+		req := loadRequest(t, "sqlite")
+		req.Queries[0].Filename = tc.left
+		req.Queries[1].Filename = tc.right
+		_, files, err := sqlcgen.Generate(req)
+		if err != nil {
+			if tc.want != 0 {
+				t.Errorf("%s and %s returned %v", tc.left, tc.right, err)
+			}
+			continue
+		}
+		if tc.want == 0 {
+			t.Errorf("%s and %s should conflict", tc.left, tc.right)
+			continue
+		}
+		if len(files) != tc.want {
+			t.Errorf("%s and %s gave %d files, want %d", tc.left, tc.right, len(files), tc.want)
+		}
+	}
+}
+
+func TestGeneratedTimeImportBelongsToQuery(t *testing.T) {
+	req := loadRequest(t, "sqlite")
+	req.PluginOptions = pluginOptions(t, map[string]any{"package": "store"})
+	req.Catalog.Schemas[0].Tables = nil
+	req.Queries = []sqlcgen.Query{{
+		Name: "ReadClock", Cmd: ":one", Filename: "clock.sql",
+		Text: "SELECT CURRENT_TIMESTAMP AS now",
+		Columns: []sqlcgen.Column{{Name: "now", NotNull: true, Type: sqlcgen.Identifier{Name: "timestamp"}}},
+	}}
+	if strings.Contains(generateFile(t, req), `"time"`) {
+		t.Error("model file imports time for a query-only timestamp")
+	}
+	if !strings.Contains(queryFile(t, req, "clock.sql.lgo"), `"time"`) {
+		t.Error("timestamp result needs a time import in the query file")
+	}
+}

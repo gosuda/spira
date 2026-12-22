@@ -225,6 +225,8 @@ just gate     # sql-check build lint test web slop
 just eject    # logos eject to /tmp/spira-eject, then upstream go build
 ```
 
+`just stabilization` runs the pending [#84](https://github.com/gosuda/spira/issues/84) acceptance probes with the `stabilization` build tag and Vitest mode. Expect failures until the corresponding repairs land. Move each probe into the default suite with its repair.
+
 `just engines` runs the `TestEngine*` tests, selected with `-run Engine` and failing without their DSN, against digest-pinned PostgreSQL, MySQL and SQL Server containers through `scripts/engines.sh`; it requires Docker. `logos.toml` forbids cgo, and the test recipe keeps `-race`.
 
 ### Contributing

@@ -1,0 +1,32 @@
+//go:build stabilization
+
+package view_test
+
+import (
+	"bytes"
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/view"
+)
+
+func TestLaterInTextParents(t *testing.T) {
+	for _, tag := range []string{"textarea", "TITLE", "script", "style"} {
+		child := view.Group{Nodes: []view.Node{tableRowLater()}}
+		n := view.El(tag, child)
+		if err := view.CheckSlots(n); err == nil {
+			t.Errorf("CheckSlots accepted deferred content in %s", tag)
+		}
+		var out bytes.Buffer
+		if err := view.Render(t.Context(), &out, n); err == nil {
+			t.Errorf("Render accepted deferred content in %s", tag)
+		}
+	}
+	whole := &view.Later{Fallback: view.T("wait"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.El("textarea", view.T("ready")), nil
+	}}
+	if out := renderNode(t, view.Div(whole)); !strings.Contains(out, "<textarea>ready</textarea>") {
+		t.Fatalf("whole deferred textarea missing from %q", out)
+	}
+}

@@ -1,0 +1,86 @@
+//go:build stabilization
+
+package client_test
+
+import (
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/client"
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestInterruptedCallerFaultKeepsStatus(t *testing.T) {
+	for _, media := range []string{"text/plain", "application/problem+json"} {
+		t.Run(media, func(t *testing.T) {
+			guard := newRequestGuard(t)
+			var calls sync.Locked[int64]
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !guard.admit(r) {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				calls.WithLock(func(p *int64) {
+					*p = *p + 1
+				})
+				if r.URL.Path == "/ok" {
+					serveJSON(t, http.StatusOK, `{"ok":true}`)(w, r)
+					return
+				}
+				w.Header().Set("Content-Length", "4")
+				serve(t, http.StatusNotFound, media, "abc")(w, r)
+			}))
+			defer srv.Close()
+			brk := &resilience.Breaker{Window: 2, FailureRate: 0.5, OpenFor: time.Hour}
+			retry := resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}
+			c := client.New(srv.URL, resilience.Policy{Timeout: time.Second, Retry: retry, Breaker: brk})
+			guard.wrapClient(t, c)
+			for range 2 {
+				_, err := client.Get[probe](t.Context(), c, "/missing")
+				se := &client.StatusError{}
+				if !errors.As(err, &se) || se.Status != http.StatusNotFound || se.BodyLen != 3 || se.ProblemType != "" {
+					t.Errorf("missing status or partial byte count, got %+v with %v", se, err)
+				}
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("lost body error in %v", err)
+				}
+			}
+			value, err := client.Get[probe](t.Context(), c, "/ok")
+			if err != nil {
+				t.Fatal(err)
+				return
+			}
+			var callCount int64
+			calls.WithLock(func(p *int64) {
+				callCount = *p
+			})
+			if !value.Ok || callCount != 3 {
+				t.Fatalf("control = %+v after %d calls, want success after 3", value, callCount)
+			}
+		})
+	}
+}
+
+func TestMaxInt64BodyLimit(t *testing.T) {
+	srv := httptest.NewServer(serveJSON(t, http.StatusOK, `{"ok":true}`))
+	defer srv.Close()
+	c := client.New(srv.URL, resilience.Policy{Timeout: time.Second})
+	for _, limit := range []int64{math.MaxInt64 - 1, math.MaxInt64} {
+		c.MaxBody = limit
+		value, err := client.Get[probe](t.Context(), c, "/")
+		if err != nil {
+			t.Fatalf("MaxBody %d returned %v", limit, err)
+			return
+		}
+		if !value.Ok {
+			t.Fatalf("MaxBody %d returned %+v", limit, value)
+		}
+	}
+}
