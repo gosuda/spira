@@ -7,9 +7,15 @@ import (
 	"logos/sync"
 )
 
+type subscription[T any] struct {
+	ch    chan T
+	index int
+	live  bool
+}
+
 type Topic[T any] struct {
 	buffer  int
-	subs    sync.Locked[[]chan T]
+	subs    sync.Locked[[]*subscription[T]]
 	dropped atomic.Uint64
 }
 
@@ -21,9 +27,9 @@ func NewTopic[T any](buffer int) *Topic[T] {
 }
 
 func (t *Topic[T]) Publish(v T) {
-	t.subs.WithLock(func(subs *[]chan T) {
-		for _, ch := range *subs {
-			t.offer(ch, v)
+	t.subs.WithLock(func(subs *[]*subscription[T]) {
+		for _, sub := range *subs {
+			t.offer(sub.ch, v)
 		}
 	})
 }
@@ -37,32 +43,43 @@ func (t *Topic[T]) offer(ch chan T, v T) {
 }
 
 func (t *Topic[T]) Subscribe(ctx context.Context) <-chan T {
-	ch := make(chan T, t.buffer)
-	t.add(ch)
+	sub := &subscription[T]{ch: make(chan T, t.buffer), live: true}
+	t.add(sub)
 	context.AfterFunc(ctx, func() {
-		t.remove(ch)
-		close(ch)
-	})
-	return ch
-}
-
-func (t *Topic[T]) add(ch chan T) {
-	t.subs.WithLock(func(subs *[]chan T) {
-		*subs = append(*subs, ch)
-	})
-}
-
-func (t *Topic[T]) remove(ch chan T) {
-	t.subs.WithLock(func(subs *[]chan T) {
-		kept := (*subs)[:0]
-		for _, c := range *subs {
-			if c != ch {
-				kept = append(kept, c)
-			}
+		if t.remove(sub) {
+			close(sub.ch)
 		}
-		clear((*subs)[len(kept):])
-		*subs = kept
 	})
+	return sub.ch
+}
+
+func (t *Topic[T]) add(sub *subscription[T]) {
+	t.subs.WithLock(func(subs *[]*subscription[T]) {
+		sub.index = len(*subs)
+		*subs = append(*subs, sub)
+	})
+}
+
+func (t *Topic[T]) remove(sub *subscription[T]) bool {
+	removed := false
+	t.subs.WithLock(func(subs *[]*subscription[T]) {
+		if !sub.live {
+			return
+		}
+		sub.live = false
+		s := *subs
+		idx := sub.index
+		last := len(s) - 1
+		if idx != last {
+			moved := s[last]
+			s[idx] = moved
+			moved.index = idx
+		}
+		clear(s[last:])
+		*subs = s[:last]
+		removed = true
+	})
+	return removed
 }
 
 func (t *Topic[T]) Dropped() uint64 {

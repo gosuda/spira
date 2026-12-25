@@ -227,9 +227,30 @@ func checkEmptyDir(dir string) error {
 }
 
 func generate(dir string, model appModel) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("spira: create %s: %w", dir, err)
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("spira: resolve %s: %w", dir, err)
 	}
+	parent := filepath.Dir(absDir)
+	if mkErr := os.MkdirAll(parent, 0o755); mkErr != nil {
+		return fmt.Errorf("spira: create %s: %w", parent, mkErr)
+	}
+	stage, err := os.MkdirTemp(parent, ".spira-new-*")
+	if err != nil {
+		return fmt.Errorf("spira: create staging dir in %s: %w", parent, err)
+	}
+	defer func() {
+		if rmErr := os.RemoveAll(stage); rmErr != nil && !os.IsNotExist(rmErr) {
+			return
+		}
+	}()
+	if renderErr := renderProject(stage, model); renderErr != nil {
+		return renderErr
+	}
+	return publishProject(stage, absDir)
+}
+
+func renderProject(dir string, model appModel) error {
 	for _, p := range sharedFiles() {
 		if err := renderFile(dir, model, p); err != nil {
 			return err
@@ -239,6 +260,82 @@ func generate(dir string, model appModel) error {
 		return err
 	}
 	return appendSpiraReplace(dir, model)
+}
+
+func publishProject(stage string, dst string) error {
+	_, err := os.Stat(dst)
+	if os.IsNotExist(err) {
+		return renameNoClobber(stage, dst)
+	}
+	if err != nil {
+		return fmt.Errorf("spira: stat %s: %w", dst, err)
+	}
+	if emptyErr := checkEmptyDir(dst); emptyErr != nil {
+		return emptyErr
+	}
+	return moveEntriesWithRollback(stage, dst)
+}
+
+func renameNoClobber(stage string, dst string) error {
+	if err := os.Rename(stage, dst); err != nil {
+		return fmt.Errorf("spira: publish %s: %w", dst, err)
+	}
+	return nil
+}
+
+type publishPlan struct {
+	stage string
+	dst   string
+	files []string
+	dirs  []string
+}
+
+func moveEntriesWithRollback(stage string, dst string) error {
+	plan := publishPlan{stage: stage, dst: dst}
+	err := fs.WalkDir(os.DirFS(stage), ".", func(rel string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if rel == "." {
+			return nil
+		}
+		return plan.moveOne(rel, d)
+	})
+	if err != nil {
+		rollbackCreated(plan.files, plan.dirs)
+		return err
+	}
+	return nil
+}
+
+func (p *publishPlan) moveOne(rel string, d fs.DirEntry) error {
+	srcPath := filepath.Join(p.stage, filepath.FromSlash(rel))
+	dstPath := filepath.Join(p.dst, filepath.FromSlash(rel))
+	if d.IsDir() {
+		if err := os.Mkdir(dstPath, 0o755); err != nil {
+			return fmt.Errorf("spira: create %s: %w", dstPath, err)
+		}
+		p.dirs = append(p.dirs, dstPath)
+		return nil
+	}
+	if err := os.Rename(srcPath, dstPath); err != nil {
+		return fmt.Errorf("spira: place %s: %w", dstPath, err)
+	}
+	p.files = append(p.files, dstPath)
+	return nil
+}
+
+func rollbackCreated(files []string, dirs []string) {
+	for i := len(files) - 1; i >= 0; i-- {
+		if err := os.Remove(files[i]); err != nil && !os.IsNotExist(err) {
+			return
+		}
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if err := os.Remove(dirs[i]); err != nil && !os.IsNotExist(err) {
+			return
+		}
+	}
 }
 
 func appendSpiraReplace(dir string, model appModel) error {

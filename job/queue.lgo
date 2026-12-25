@@ -18,11 +18,12 @@ type queueRun[T any] struct {
 }
 
 type queueLife[T any] struct {
-	started bool
-	stopped bool
-	open    bool
-	run     *queueRun[T]?
-	sending int64
+	started  bool
+	stopped  bool
+	stopping bool
+	open     bool
+	run      *queueRun[T]?
+	sending  int64
 }
 
 type Queue[T any] struct {
@@ -88,19 +89,23 @@ func (q *Queue[T]) Start(ctx context.Context) error {
 	return nil
 }
 
-func (q *Queue[T]) takeRun() *queueRun[T]? {
+func (q *Queue[T]) takeRun() (*queueRun[T]?, bool) {
 	var r *queueRun[T]?
+	owner := false
 	q.life.WithLock(func(l *queueLife[T]) {
 		l.stopped = true
-		if !l.started {
+		if l.run == nil {
 			return
 		}
-		l.started = false
-		l.open = false
 		r = l.run
-		l.run = nil
+		if !l.stopping {
+			l.stopping = true
+			l.started = false
+			l.open = false
+			owner = true
+		}
 	})
-	return r
+	return r, owner
 }
 
 func (q *Queue[T]) beginSend() *queueRun[T]? {
@@ -115,13 +120,15 @@ func (q *Queue[T]) beginSend() *queueRun[T]? {
 }
 
 func (q *Queue[T]) Stop(ctx context.Context) error {
-	run := q.takeRun()
+	run, owner := q.takeRun()
 	if run == nil {
 		return nil
 	}
-	close(run.stop)
-	run.joinCancel()
-	defer run.cancel()
+	if owner {
+		close(run.stop)
+		run.joinCancel()
+		defer run.cancel()
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()

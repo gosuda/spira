@@ -152,10 +152,16 @@ func frontend(ctx context.Context, cfg Loop) error {
 }
 
 func frontendWait(ctx context.Context, cmd *exec.Cmd) error {
-	if runErr := cmd.Wait(); runErr != nil && ctx.Err() == nil {
-		slog.Warn("cmd/spira: frontend exited", "error", runErr)
+	runErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil
 	}
-	return nil
+	if runErr != nil {
+		slog.Warn("cmd/spira: frontend exited", "error", runErr)
+		return fmt.Errorf("cmd/spira: frontend exited: %w", runErr)
+	}
+	slog.Warn("cmd/spira: frontend exited")
+	return fmt.Errorf("cmd/spira: frontend exited unexpectedly")
 }
 
 func notifyStart(ctx context.Context, cfg Loop, s Start) error {
@@ -178,9 +184,13 @@ func scanLoop(ctx context.Context, cfg Loop, restarts chan<- struct{}, prev map[
 			return nil
 		case <-ticker.C:
 		}
+		if err := requireRoot(cfg.Root); err != nil {
+			return err
+		}
 		now, nowErr := snapshot(cfg.Root)
 		if nowErr != nil {
-			return nowErr
+			slog.Warn("cmd/spira: watch scan incomplete; keeping previous snapshot", "root", cfg.Root, "error", nowErr)
+			continue
 		}
 		queueRestart(prev, now, restarts)
 		prev = now
@@ -200,7 +210,7 @@ func snapshot(root string) (map[string]fileMark, error) {
 	files := map[string]fileMark{}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		if d.IsDir() {
 			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
@@ -213,7 +223,7 @@ func snapshot(root string) (map[string]fileMark, error) {
 		}
 		info, infoErr := d.Info()
 		if infoErr != nil {
-			return nil
+			return infoErr
 		}
 		files[path] = fileMark{Mod: info.ModTime().UnixNano(), Size: info.Size()}
 		return nil

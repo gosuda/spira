@@ -1,7 +1,6 @@
 package ops
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -46,11 +45,18 @@ func live(ctx *web.Context) (web.Reply, error) {
 }
 
 func checksResponse(ctx *web.Context, o Options) web.Reply {
-	statuses := make([]checkStatus, 0, len(o.Checks))
-	for name, check := range o.Checks {
-		statuses = append(statuses, runCheck(ctx.Ctx(), name, check, o.CheckTimeout))
+	names := make([]string, 0, len(o.Checks))
+	for name := range o.Checks {
+		names = append(names, name)
 	}
-	slices.SortFunc(statuses, func(a checkStatus, b checkStatus) int { return cmp.Compare(a.Name, b.Name) })
+	slices.Sort(names)
+	parent := ctx.Ctx()
+	statuses := make([]checkStatus, 0, len(names))
+	for _, name := range names {
+		if check, ok := o.Checks[name]; ok {
+			statuses = append(statuses, runCheck(parent, name, check, o.CheckTimeout))
+		}
+	}
 	report := checksReport{Status: "ok", Checks: statuses}
 	for _, st := range statuses {
 		if st.Status != "ok" {
@@ -64,6 +70,11 @@ func checksResponse(ctx *web.Context, o Options) web.Reply {
 }
 
 func runCheck(parent context.Context, name string, check func(ctx context.Context) error, timeout time.Duration) checkStatus {
+	if err := parent.Err(); err != nil {
+		wrapped := ErrCheckFailed.Wrap(fmt.Errorf("ops: check skipped: %w", err))
+		slog.Error("ops: check failed", "check", name, "error", wrapped)
+		return checkStatus{Name: name, Status: "fail", Error: fault.Public(wrapped).Message}
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	err := guardedCheck(ctx, check)

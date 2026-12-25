@@ -59,12 +59,14 @@ type Client struct {
 type serverState struct {
 	entries map[string]*record
 	armed   bool
+	nextGen uint64
 }
 
 type record struct {
 	inst    Instance
 	status  string
 	breaker *resilience.Breaker
+	gen     uint64
 }
 
 type healthReport struct {
@@ -80,11 +82,13 @@ type pollItem struct {
 	name    string
 	opsURL  string
 	breaker *resilience.Breaker
+	gen     uint64
 }
 
 type pollResult struct {
 	name string
 	up   bool
+	gen  uint64
 }
 
 func (s *Server) Mount(r *web.Router, guard web.Stage) {
@@ -307,14 +311,16 @@ func (s *Server) store(inst Instance) (bool, bool) {
 				stored = true
 				return
 			}
-			st.entries[inst.Name] = &record{inst: inst, status: statusUnknown, breaker: &resilience.Breaker{}}
+			st.nextGen++
+			st.entries[inst.Name] = &record{inst: inst, status: statusUnknown, breaker: &resilience.Breaker{}, gen: st.nextGen}
 			stored = true
 			return
 		}
 		if len(st.entries) >= s.bound() {
 			return
 		}
-		st.entries[inst.Name] = &record{inst: inst, status: statusUnknown, breaker: &resilience.Breaker{}}
+		st.nextGen++
+		st.entries[inst.Name] = &record{inst: inst, status: statusUnknown, breaker: &resilience.Breaker{}, gen: st.nextGen}
 		stored = true
 		created = true
 	})
@@ -357,7 +363,7 @@ func (s *Server) snapshotPoll() []pollItem {
 	var items []pollItem
 	s.state.WithLock(func(st *serverState) {
 		for name, rec := range st.entries {
-			items = append(items, pollItem{name: name, opsURL: rec.inst.OpsURL, breaker: rec.breaker})
+			items = append(items, pollItem{name: name, opsURL: rec.inst.OpsURL, breaker: rec.breaker, gen: rec.gen})
 		}
 	})
 	return items
@@ -368,7 +374,7 @@ func (s *Server) probeOne(ctx context.Context, item pollItem) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	if changed, ok := s.applyOne(pollResult{name: item.name, up: up}); ok {
+	if changed, ok := s.applyOne(pollResult{name: item.name, up: up, gen: item.gen}); ok {
 		s.publish(changed.name, changed.status)
 	}
 	return nil
@@ -381,7 +387,7 @@ func (s *Server) applyOne(result pollResult) (rowView, bool) {
 	applied := false
 	s.state.WithLock(func(st *serverState) {
 		rec, ok := st.entries[result.name]
-		if !ok {
+		if !ok || rec.gen != result.gen {
 			return
 		}
 		want := statusDown

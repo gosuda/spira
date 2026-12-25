@@ -167,9 +167,10 @@ type metric struct {
 type series struct {
 	values  []string
 	count   uint64
-	value   float64
-	sum     float64
-	buckets []uint64
+	value    float64
+	sum      float64
+	buckets  []uint64
+	overflow bool
 }
 
 type metricSnapshot struct {
@@ -180,6 +181,8 @@ type metricSnapshot struct {
 	buckets []float64
 	series  []series
 }
+
+const overflowSeriesKey = "\x00overflow"
 
 func appendLabelKey(key []byte, values []string) []byte {
 	for _, v := range values {
@@ -208,11 +211,10 @@ func (m *metric) withKey(values []string, key []byte) int {
 			idx, _ = st.Set(string(key), newSeries(m, slices.Clone(values)))
 			return
 		}
-		overflow := m.overflowValues()
-		var scratch [labelKeyBytes]byte
-		fallback := appendLabelKey(scratch[:0], overflow)
-		if idx, found = st.Index(string(fallback)); !found {
-			idx, _ = st.Set(string(fallback), newSeries(m, overflow))
+		if idx, found = st.Index(overflowSeriesKey); !found {
+			ser := newSeries(m, m.overflowValues())
+			ser.overflow = true
+			idx, _ = st.Set(overflowSeriesKey, ser)
 		}
 	})
 	return idx
@@ -351,10 +353,11 @@ func (m *metric) snapshot() *metricSnapshot {
 
 func snapshotSeries(ser *series) series {
 	out := series{
-		values: ser.values,
-		count:  ser.count,
-		value:  ser.value,
-		sum:    ser.sum,
+		values:   ser.values,
+		count:    ser.count,
+		value:    ser.value,
+		sum:      ser.sum,
+		overflow: ser.overflow,
 	}
 	if ser.buckets != nil {
 		out.buckets = slices.Clone(ser.buckets)
@@ -375,11 +378,12 @@ func kindName(k metricKind) string {
 }
 
 func writeSeries(b *strings.Builder, m *metricSnapshot, ser series) {
+	labels := labelsSuffix(m.labels, ser.values, ser.overflow)
 	switch m.kind {
 	case counterKind:
-		fmt.Fprintf(b, "%s%s %d\n", m.name, labelsSuffix(m.labels, ser.values), ser.count)
+		fmt.Fprintf(b, "%s%s %d\n", m.name, labels, ser.count)
 	case gaugeKind:
-		fmt.Fprintf(b, "%s%s %s\n", m.name, labelsSuffix(m.labels, ser.values), formatFloat(ser.value))
+		fmt.Fprintf(b, "%s%s %s\n", m.name, labels, formatFloat(ser.value))
 	case histogramKind:
 		writeHistogram(b, m, ser)
 	}
@@ -389,16 +393,17 @@ func writeHistogram(b *strings.Builder, m *metricSnapshot, ser series) {
 	var cumulative uint64
 	for i, e := range m.buckets {
 		cumulative += ser.buckets[i]
-		fmt.Fprintf(b, "%s_bucket%s %d\n", m.name, labelsSuffixWith(m.labels, ser.values, "le", formatFloat(e)), cumulative)
+		fmt.Fprintf(b, "%s_bucket%s %d\n", m.name, labelsSuffixWith(m, ser, "le", formatFloat(e)), cumulative)
 	}
 	cumulative += ser.buckets[len(m.buckets)]
-	fmt.Fprintf(b, "%s_bucket%s %d\n", m.name, labelsSuffixWith(m.labels, ser.values, "le", "+Inf"), cumulative)
-	fmt.Fprintf(b, "%s_sum%s %s\n", m.name, labelsSuffix(m.labels, ser.values), formatFloat(ser.sum))
-	fmt.Fprintf(b, "%s_count%s %d\n", m.name, labelsSuffix(m.labels, ser.values), ser.count)
+	fmt.Fprintf(b, "%s_bucket%s %d\n", m.name, labelsSuffixWith(m, ser, "le", "+Inf"), cumulative)
+	labels := labelsSuffix(m.labels, ser.values, ser.overflow)
+	fmt.Fprintf(b, "%s_sum%s %s\n", m.name, labels, formatFloat(ser.sum))
+	fmt.Fprintf(b, "%s_count%s %d\n", m.name, labels, ser.count)
 }
 
-func labelsSuffix(names []string, values []string) string {
-	if len(names) == 0 {
+func labelsSuffix(names []string, values []string, overflow bool) string {
+	if len(names) == 0 && !overflow {
 		return ""
 	}
 	var b strings.Builder
@@ -409,15 +414,25 @@ func labelsSuffix(names []string, values []string) string {
 		}
 		writeLabel(&b, n, values[i])
 	}
+	if overflow {
+		if len(names) > 0 {
+			b.WriteByte(',')
+		}
+		writeLabel(&b, "spira_overflow", "true")
+	}
 	b.WriteByte('}')
 	return b.String()
 }
 
-func labelsSuffixWith(names []string, values []string, extraName string, extraValue string) string {
+func labelsSuffixWith(m *metricSnapshot, ser series, extraName string, extraValue string) string {
 	var b strings.Builder
 	b.WriteByte('{')
-	for i, n := range names {
-		writeLabel(&b, n, values[i])
+	for i, n := range m.labels {
+		writeLabel(&b, n, ser.values[i])
+		b.WriteByte(',')
+	}
+	if ser.overflow {
+		writeLabel(&b, "spira_overflow", "true")
 		b.WriteByte(',')
 	}
 	writeLabel(&b, extraName, extraValue)

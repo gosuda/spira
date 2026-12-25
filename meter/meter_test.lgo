@@ -205,14 +205,17 @@ func TestOverflowKeepsExistingSeriesInCreationOrder(t *testing.T) {
 	counter.With("z").Add(7)
 
 	samples := parseExposition(t, exposition(t, reg))
-	if len(samples) != 999 {
-		t.Fatalf("got %d series, want 999 with the existing overflow label", len(samples))
+	if len(samples) != 1000 {
+		t.Fatalf("got %d series, want 1000 with separate overflow aggregate", len(samples))
 	}
 	if s := samples[0]; (s.labels["id"] ?? "") != "z" || s.value != "10" {
 		t.Fatalf("first series = %+v, want z with both updates", s)
 	}
-	if s := samples[1]; (s.labels["id"] ?? "") != "overflow" || s.value != "7" {
-		t.Fatalf("second series = %+v, want overflow with both updates", s)
+	if s := samples[1]; (s.labels["id"] ?? "") != "overflow" || (s.labels["spira_overflow"] ?? "") != "" || s.value != "2" {
+		t.Fatalf("second series = %+v, want literal overflow unchanged at 2", s)
+	}
+	if s := samples[999]; (s.labels["id"] ?? "") != "overflow" || (s.labels["spira_overflow"] ?? "") != "true" || s.value != "5" {
+		t.Fatalf("overflow series = %+v, want aggregate overflow with value 5", s)
 	}
 }
 
