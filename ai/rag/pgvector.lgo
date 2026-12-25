@@ -185,13 +185,19 @@ func addRows(docs []Document, vectors [][]float32) ([]addRow, error) {
 }
 
 func (p *Pgvector) insertRows(ctx context.Context, rows const []addRow) error {
-	query := "INSERT INTO " + p.table + " (id, content, metadata, embedding) VALUES ($1, $2, $3::jsonb, $4::vector) ON CONFLICT (id) DO UPDATE SET content = $2, metadata = $3::jsonb, embedding = $4::vector"
-	for _, r := range rows {
-		if _, err := p.pool.ExecContext(ctx, query, r.id, r.text, r.meta, r.vector); err != nil {
-			return ErrStoreFailed.Wrap(fmt.Errorf("ai/rag: pgvector add: %w", err))
-		}
+	if len(rows) == 0 {
+		return nil
 	}
-	return nil
+	query := "INSERT INTO " + p.table + " (id, content, metadata, embedding) VALUES ($1, $2, $3::jsonb, $4::vector) ON CONFLICT (id) DO UPDATE SET content = $2, metadata = $3::jsonb, embedding = $4::vector"
+	_, err := db.InTx[struct{}](ctx, p.pool, func(tx *db.Tx) (struct{}, error) {
+		for _, r := range rows {
+			if _, execErr := db.Exec(ctx, tx, query, r.id, r.text, r.meta, r.vector); execErr != nil {
+				return struct{}{}, ErrStoreFailed.Wrap(fmt.Errorf("ai/rag: pgvector add: %w", execErr))
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func vectorText(vector const []float32) string {
@@ -286,12 +292,19 @@ func (p *Pgvector) Delete(ctx context.Context, ids const []string) error {
 	if err := ctx.Err(); err != nil {
 		return ErrStoreFailed.Wrap(err)
 	}
-	for _, id := range ids {
-		if _, err := p.pool.ExecContext(ctx, "DELETE FROM "+p.table+" WHERE id = $1", id); err != nil {
-			return ErrStoreFailed.Wrap(fmt.Errorf("ai/rag: pgvector delete: %w", err))
-		}
+	if len(ids) == 0 {
+		return nil
 	}
-	return nil
+	query := "DELETE FROM " + p.table + " WHERE id = $1"
+	_, err := db.InTx[struct{}](ctx, p.pool, func(tx *db.Tx) (struct{}, error) {
+		for _, id := range ids {
+			if _, execErr := db.Exec(ctx, tx, query, id); execErr != nil {
+				return struct{}{}, ErrStoreFailed.Wrap(fmt.Errorf("ai/rag: pgvector delete: %w", execErr))
+			}
+		}
+		return struct{}{}, nil
+	})
+	return err
 }
 
 func (p *Pgvector) Search(ctx context.Context, q Search) ([]Document, error) {
@@ -325,7 +338,7 @@ func checkSearch(q Search) error {
 	if q.TopK < 0 {
 		return fmt.Errorf("ai/rag: topK must not be negative, got %d", q.TopK)
 	}
-	if q.Threshold < 0 || q.Threshold > 1 {
+	if math.IsNaN(q.Threshold) || math.IsInf(q.Threshold, 0) || q.Threshold < 0 || q.Threshold > 1 {
 		return fmt.Errorf("ai/rag: similarity threshold must be in [0, 1], got %v", q.Threshold)
 	}
 	return nil

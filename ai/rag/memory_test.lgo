@@ -348,10 +348,10 @@ func TestMemoryRefusesAnEmbedderThatGivesTooFewVectors(t *testing.T) {
 
 	err := store.Add(t.Context(), []rag.Document{{ID: "d1", Text: "a"}, {ID: "d2", Text: "b"}})
 
-	if err == nil || !strings.Contains(err.Error(), "1 vectors for 2 documents") {
+	if err == nil || (!strings.Contains(err.Error(), "1 vectors for 2 documents") && !strings.Contains(err.Error(), "has 1 vectors, want 2")) {
 		t.Errorf("Add error = %v", err)
 	}
-	if _, err := store.Search(t.Context(), rag.Search{Query: "a"}); err == nil || !strings.Contains(err.Error(), "0 vectors for the query") {
+	if _, err := store.Search(t.Context(), rag.Search{Query: "a"}); err == nil || (!strings.Contains(err.Error(), "0 vectors for the query") && !strings.Contains(err.Error(), "has 0 vectors, want 1")) {
 		t.Errorf("Search error = %v", err)
 	}
 }

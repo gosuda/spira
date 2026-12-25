@@ -1,0 +1,37 @@
+package resilience_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestBreakerWindowShrinkResetsAndTrips(t *testing.T) {
+	b := &resilience.Breaker{Window: 4, FailureRate: 1.0, OpenFor: time.Hour}
+	for range 4 {
+		if _, err := resilience.Do[int](t.Context(), resilience.Policy{Timeout: time.Second, Breaker: b}, func(_ context.Context) (int, error) {
+			return 1, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.Window = 2
+	boom := errors.New("boom")
+	for range 2 {
+		_, err := resilience.Do[int](t.Context(), resilience.Policy{Timeout: time.Second, Breaker: b}, func(_ context.Context) (int, error) {
+			return 0, boom
+		})
+		if !errors.Is(err, boom) {
+			t.Fatalf("got %v, want boom", err)
+		}
+	}
+	_, err := resilience.Do[int](t.Context(), resilience.Policy{Timeout: time.Second, Breaker: b}, func(_ context.Context) (int, error) {
+		return 1, nil
+	})
+	if !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("after shrinking 4->2 and 2 failures, got %v, want ErrCircuitOpen", err)
+	}
+}

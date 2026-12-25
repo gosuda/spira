@@ -37,6 +37,7 @@ type circuit struct {
 	recent   []bool
 	oldest   int
 	failures int
+	window   int
 	openedAt time.Time
 }
 
@@ -102,6 +103,10 @@ func (b *Breaker) record(tk ticket, succeeded bool) {
 			if tk.probe {
 				return
 			}
+			if c.window != window {
+				c.resetWindow()
+				c.window = window
+			}
 			c.remember(succeeded, window)
 			if len(c.recent) == window && float64(c.failures)/float64(window) >= b.FailureRate {
 				c.trip(now)
@@ -114,6 +119,7 @@ func (b *Breaker) record(tk ticket, succeeded bool) {
 			if succeeded {
 				c.phase = closed
 				c.resetWindow()
+				c.window = window
 				c.epoch++
 			} else {
 				c.trip(now)

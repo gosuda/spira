@@ -454,8 +454,14 @@ func (s *SQLStore) Active(ctx context.Context, id string) ([]ai.Message, error) 
 }
 
 func activeRows(rows []eventRow) ([]ai.Message, error) {
+	start := 0
+	for i, r := range rows {
+		if r.EventType == string(EventCompaction) {
+			start = i + 1
+		}
+	}
 	var out []ai.Message
-	for _, r := range rows {
+	for _, r := range rows[start:] {
 		if r.EventType != string(EventMessage) {
 			continue
 		}
