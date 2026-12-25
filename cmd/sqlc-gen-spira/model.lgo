@@ -621,9 +621,13 @@ func (r *resolver) addEntity(ct catalogTable) error {
 		KeyType: opts.KeyType,
 		Version: opts.Version,
 	}
-	if opts.KeyType != "" {
+	if opts.Key != "" {
 		colKey := strings.ToLower(ct.schema) + "." + strings.ToLower(tname) + "." + strings.ToLower(opts.Key)
-		ent.KeyBase = r.keyedBase[colKey] ?? ""
+		base, ok := r.keyedBase[colKey]
+		if !ok || base == "" {
+			return fmt.Errorf("sqlc-gen-spira: %s.%s: missing resolved key type for %q", ct.schema, tname, opts.Key)
+		}
+		ent.KeyBase = base
 	}
 	seen := map[string]string{}
 	for i := range ct.table.Columns {
@@ -1362,10 +1366,16 @@ func entityMatches(e *Entity, qd *QueryDef) bool {
 		return false
 	}
 	for i := range e.Fields {
+		if qd.Fields[i].Embed != "" {
+			return false
+		}
 		if e.Fields[i].Name != qd.Fields[i].Name {
 			return false
 		}
 		if !strings.EqualFold(qd.Fields[i].Table, e.Table) {
+			return false
+		}
+		if e.Fields[i].GoType != qd.Fields[i].GoType || e.Fields[i].NotNull != qd.Fields[i].NotNull {
 			return false
 		}
 	}

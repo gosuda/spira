@@ -178,8 +178,8 @@ SQL Server:
 - Three or more parameters MUST become one `<Name>Args` struct.
 - An `Args` field MUST carry the entity field name and its column type.
 - A one-column result MUST return that column type.
-- A result whose columns are one table's columns in order MUST return that table struct.
-- Any other result MUST return a `<Name>Row` struct.
+- A result whose non-embed columns match one table's columns in order, name, table, resolved Go type, and nullability MUST return that table struct.
+- Any other result (including nullable `LEFT JOIN` projections whose nullability differs from the table declaration) MUST return a `<Name>Row` struct.
 - `sqlc.embed` MUST become a nested field of the table struct.
 - The nested field MUST use the embedded table struct name.
 - A nullable key parameter MUST use the underlying option type.

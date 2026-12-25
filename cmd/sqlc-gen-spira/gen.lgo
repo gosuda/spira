@@ -21,8 +21,12 @@ func Generate(req *Request) (Model, []File, error) {
 	if err != nil {
 		return Model{}, nil, err
 	}
+	groups, err := groupQueryFiles(model)
+	if err != nil {
+		return Model{}, nil, err
+	}
 	files := []File{{Name: "models.sql.lgo", Contents: []byte(emitModels(model, pkg))}}
-	for _, group := range groupQueryFiles(model) {
+	for _, group := range groups {
 		src, err := emitQueryFile(pkg, model.Engine, group)
 		if err != nil {
 			return Model{}, nil, err
@@ -60,23 +64,15 @@ func emitModels(m Model, pkg string) string {
 }
 
 func usesTime(m Model) bool {
-	var types []string
-	for _, e := range m.Entities {
-		for _, f := range e.Fields {
-			types = append(types, f.GoType)
-		}
-	}
-	for _, q := range m.Queries {
-		for _, f := range q.Fields {
-			types = append(types, f.GoType)
-		}
-		for _, p := range q.Params {
-			types = append(types, p.GoType)
-		}
-	}
-	for _, typ := range types {
-		if strings.Contains(typ, "time.Time") {
+	for i := range m.Entities {
+		e := &m.Entities[i]
+		if strings.Contains(e.KeyBase, "time.Time") {
 			return true
+		}
+		for j := range e.Fields {
+			if strings.Contains(e.Fields[j].GoType, "time.Time") {
+				return true
+			}
 		}
 	}
 	return false
@@ -90,11 +86,15 @@ func emitEnums(b *strings.Builder, enums []EnumDef) {
 		}
 		b.WriteString("\n")
 		fmt.Fprintf(b, "func (e %s) Valid() bool {\n", e.GoName)
+		if len(e.Vals) == 0 {
+			b.WriteString("\treturn false\n}\n\n")
+			continue
+		}
 		b.WriteString("\tswitch e {\n")
 		for _, v := range e.Vals {
-			fmt.Fprintf(b, "\tcase %s:\n", e.GoName+goName(v))
+			fmt.Fprintf(b, "\tcase %s:\n\t\treturn true\n", e.GoName+goName(v))
 		}
-		b.WriteString("\t\treturn true\n\t}\n\treturn false\n}\n\n")
+		b.WriteString("\t}\n\treturn false\n}\n\n")
 	}
 }
 
@@ -129,7 +129,7 @@ type queryGroup struct {
 	queries []QueryDef
 }
 
-func groupQueryFiles(m Model) []queryGroup {
+func groupQueryFiles(m Model) ([]queryGroup, error) {
 	byFile := map[string][]QueryDef{}
 	var files []string
 	for i := range m.Queries {
@@ -140,11 +140,20 @@ func groupQueryFiles(m Model) []queryGroup {
 		byFile[qd.File] = append(byFile[qd.File] ?? []QueryDef{}, *qd)
 	}
 	sortStrings(files)
+	seen := map[string]string{}
 	var groups []queryGroup
 	for _, file := range files {
-		groups = append(groups, queryGroup{name: topicName(file), queries: byFile[file] ?? []QueryDef{}})
+		out := topicName(file)
+		if out == "models.sql.lgo" {
+			return nil, fmt.Errorf("sqlc-gen-spira: query file %q conflicts with reserved output %q", file, out)
+		}
+		if prev, dup := seen[out]; dup {
+			return nil, fmt.Errorf("sqlc-gen-spira: query files %q and %q both map to output %q", prev, file, out)
+		}
+		seen[out] = file
+		groups = append(groups, queryGroup{name: out, queries: byFile[file] ?? []QueryDef{}})
 	}
-	return groups
+	return groups, nil
 }
 
 func topicName(file string) string {
@@ -194,6 +203,11 @@ func queryNeedsTime(qd *QueryDef) bool {
 	}
 	for j := range qd.Params {
 		if strings.Contains(qd.Params[j].GoType, "time.Time") {
+			return true
+		}
+	}
+	for j := range qd.Slices {
+		if strings.Contains(qd.Slices[j].Elem, "time.Time") {
 			return true
 		}
 	}
