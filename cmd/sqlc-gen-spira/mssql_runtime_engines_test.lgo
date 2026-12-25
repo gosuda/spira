@@ -35,7 +35,7 @@ func exerciseMSSQLRuntime(ctx context.Context, dir string) error {
 	build.Dir = root
 	runMSSQLRuntimeCommand(build)?
 
-	generate := exec.CommandContext(ctx, "go", "tool", "sqlc", "generate", "-f", filepath.Join(dir, "sqlc.yaml"))
+	generate := newSQLcCommand(ctx, filepath.Join(dir, "tools"), "generate", "-f", filepath.Join(dir, "sqlc.yaml"))
 	generate.Dir = filepath.Join(dir, "tools")
 	generate.Env = append(generate.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	runMSSQLRuntimeCommand(generate)?

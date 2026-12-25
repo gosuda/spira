@@ -256,11 +256,12 @@ jobs:
           LOGOS_ROOT: "${{ runner.temp }}/logos"
           UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
           SPIRA_E2E_DIR: "${{ runner.temp }}/spira-e2e"
+          SQLC_BIN: "${{ runner.temp }}/sqlc-bin/sqlc"
         run: |
           set -euo pipefail
           unset GOCACHEPROG
-          mkdir -p "$HOME/.cache/spira-ci-gocache" "$HOME/.cache/spira-ci-upstream-gocache" "$HOME/.local/bin"
-          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$HOME/.local/bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
+          mkdir -p "$HOME/.cache/spira-ci-gocache" "$HOME/.cache/spira-ci-upstream-gocache" "$RUNNER_TEMP/sqlc-bin"
+          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$RUNNER_TEMP/sqlc-bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
           GOCACHE="$HOME/.cache/spira-ci-gocache" just gate
           printf '\nPassed `just gate` at Spira `%s` with LoGOs `%s`.\n' \
             "$(git rev-parse HEAD)" "${{ needs.toolchain.outputs.logos_sha }}" >> "$GITHUB_STEP_SUMMARY"
@@ -434,12 +435,13 @@ jobs:
         env:
           LOGOS_ROOT: "${{ runner.temp }}/logos"
           UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
+          SQLC_BIN: "${{ runner.temp }}/sqlc-bin/sqlc"
         run: |
           set -euo pipefail
           unset GOCACHEPROG
           export GOCACHE="$HOME/.cache/spira-ci-gocache"
-          mkdir -p "$GOCACHE" "$HOME/.cache/spira-ci-upstream-gocache" "$HOME/.local/bin"
-          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$HOME/.local/bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
+          mkdir -p "$GOCACHE" "$HOME/.cache/spira-ci-upstream-gocache" "$RUNNER_TEMP/sqlc-bin"
+          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$RUNNER_TEMP/sqlc-bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
           log="$RUNNER_TEMP/engines.log"
           : > "$log"
           status=0

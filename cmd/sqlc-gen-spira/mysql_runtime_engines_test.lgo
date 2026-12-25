@@ -33,7 +33,7 @@ func runMySQLGeneratedStore(ctx context.Context, dir string) error {
 	)
 	plugin := filepath.Join(dir, "sqlc-gen-spira")
 	runMySQLFixtureCommand(ctx, root, env, []string{"logos", "build", "-o", plugin, "./cmd/sqlc-gen-spira"})?
-	runMySQLFixtureCommand(ctx, filepath.Join(root, "tools"), env, []string{"go", "tool", "sqlc", "generate", "-f", filepath.Join(dir, "sqlc.yaml")})?
+	runMySQLFixtureCommand(ctx, filepath.Join(root, "tools"), env, sqlcCommandArgs(filepath.Join(root, "tools"), "generate", "-f", filepath.Join(dir, "sqlc.yaml")))?
 	binary := filepath.Join(dir, "mysql-runtime")
 	runMySQLFixtureCommand(ctx, dir, env, []string{"logos", "build", "-o", binary, "."})?
 	return runMySQLFixtureCommand(ctx, dir, env, []string{binary})

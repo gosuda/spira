@@ -22,11 +22,12 @@ sql:
     set -euo pipefail
     logos mod download github.com/gosuda/spira
     logos build -o bin/sqlc-gen-spira github.com/gosuda/spira/cmd/sqlc-gen-spira
-    if command -v sqlc >/dev/null 2>&1; then
-        sqlc generate -f "$PWD/sqlc.yaml"
+    if [[ -n "${SQLC_BIN:-}" ]]; then
+        sqlc=("$SQLC_BIN")
     else
-        GOWORK=off go -C tools tool sqlc generate -f "$PWD/sqlc.yaml"
+        sqlc=(env GOWORK=off go -C tools tool sqlc)
     fi
+    "${sqlc[@]}" generate -f "$PWD/sqlc.yaml"
 
 sql-check:
     #!/usr/bin/env bash
@@ -70,18 +71,20 @@ sql-check:
     done < "$scratch/sql-inputs"
 
     export GOWORK=off
-    if command -v sqlc >/dev/null 2>&1; then
-        sqlc vet -f "$scratch/sqlc.yaml"
+    if [[ -n "${SQLC_BIN:-}" ]]; then
+        sqlc=("$SQLC_BIN")
     else
-        go -C "$scratch/tools" tool sqlc vet -f "$scratch/sqlc.yaml"
+        sqlc=(env GOWORK=off go -C "$scratch/tools" tool sqlc)
     fi
+    "${sqlc[@]}" vet -f "$scratch/sqlc.yaml"
     logos build -mod=readonly -modfile="$scratch/go.mod" -o "$scratch/sqlc-gen-spira" github.com/gosuda/spira/cmd/sqlc-gen-spira
     test -x "$scratch/sqlc-gen-spira"
-    if command -v sqlc >/dev/null 2>&1; then
-        PATH="$scratch:$PATH" sqlc generate -f "$scratch/sqlc.yaml"
+    if [[ -n "${SQLC_BIN:-}" ]]; then
+        sqlc=("$SQLC_BIN")
     else
-        PATH="$scratch:$PATH" go -C "$scratch/tools" tool sqlc generate -f "$scratch/sqlc.yaml"
+        sqlc=(env GOWORK=off go -C "$scratch/tools" tool sqlc)
     fi
+    PATH="$scratch:$PATH" "${sqlc[@]}" generate -f "$scratch/sqlc.yaml"
     diff -qr --no-dereference -- db/store "$scratch/db/store"
 
 web:
