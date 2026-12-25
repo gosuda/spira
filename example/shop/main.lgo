@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"errors"
 	"encoding/base64"
 	"fmt"
 	"net"
@@ -85,6 +86,12 @@ func run(ctx context.Context) error {
 	return app.Run(ctx, application)
 }
 
+func closeShopPool(pool *db.Pool, cause error) error {
+	stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return errors.Join(cause, pool.Stop(stopCtx))
+}
+
 func assemble(ctx context.Context, settings Settings, service *admin.Server?) (*Application?, error) {
 	pool, err := openShopPool(ctx, settings.DSN)
 	if err != nil {
@@ -95,26 +102,26 @@ func assemble(ctx context.Context, settings Settings, service *admin.Server?) (*
 	}
 	assets, tags, dev, err := loadShopTags(settings.ViteOrigin)
 	if err != nil {
-		return nil, err
+		return nil, closeShopPool(pool, err)
 	}
 	if assets == nil {
-		return nil, fmt.Errorf("shop: load assets: no manifest")
+		return nil, closeShopPool(pool, fmt.Errorf("shop: load assets: no manifest"))
 	}
 	token, err := newServiceToken()
 	if err != nil {
-		return nil, err
+		return nil, closeShopPool(pool, err)
 	}
 	host, err := opsHost(settings.PublicURL)
 	if err != nil {
-		return nil, err
+		return nil, closeShopPool(pool, err)
 	}
 	inner, err := loopbackServerURL(settings.Addr)
 	if err != nil {
-		return nil, err
+		return nil, closeShopPool(pool, err)
 	}
 	innerHost, err := opsHost(inner)
 	if err != nil {
-		return nil, err
+		return nil, closeShopPool(pool, err)
 	}
 	svc := service ?? &admin.Server{}
 	if len(svc.AllowedHosts) == 0 {
@@ -123,7 +130,7 @@ func assemble(ctx context.Context, settings Settings, service *admin.Server?) (*
 	svc.ProbeToken = token
 	router, scheduler, err := buildRouter(ctx, shopParts{settings: settings, pool: pool, assets: assets, tags: tags, dev: dev, admin: svc, serviceToken: token})
 	if err != nil {
-		return nil, err
+		return nil, closeShopPool(pool, err)
 	}
 	application := &Application{DB: pool, Jobs: scheduler, Web: &web.Server{Addr: settings.Addr, Router: router}, Registry: svc, Admin: shopAdmin(inner, token)}
 	return application, nil
@@ -354,17 +361,17 @@ func openShopPool(ctx context.Context, dsn string) (*db.Pool?, error) {
 		return nil, fmt.Errorf("shop: open pool: no pool")
 	}
 	if err := pool.Start(boot); err != nil {
-		return nil, fmt.Errorf("shop: start pool: %w", err)
+		return nil, closeShopPool(pool, fmt.Errorf("shop: start pool: %w", err))
 	}
 	steps, err := migrate.Load(shopdb.FS())
 	if err != nil {
-		return nil, fmt.Errorf("shop: load migrations: %w", err)
+		return nil, closeShopPool(pool, fmt.Errorf("shop: load migrations: %w", err))
 	}
 	if err := migrate.Apply(boot, pool, steps); err != nil {
-		return nil, fmt.Errorf("shop: apply migrations: %w", err)
+		return nil, closeShopPool(pool, fmt.Errorf("shop: apply migrations: %w", err))
 	}
 	if err := store.PrepareAll(boot, pool); err != nil {
-		return nil, fmt.Errorf("shop: prepare store: %w", err)
+		return nil, closeShopPool(pool, fmt.Errorf("shop: prepare store: %w", err))
 	}
 	return pool, nil
 }

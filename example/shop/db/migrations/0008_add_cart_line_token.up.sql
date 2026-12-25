@@ -1,0 +1,2 @@
+ALTER TABLE cart_items ADD COLUMN line_token INTEGER NOT NULL DEFAULT 0;
+UPDATE cart_items SET line_token = ((random() & 4611686018427387903) | 1099511627776);

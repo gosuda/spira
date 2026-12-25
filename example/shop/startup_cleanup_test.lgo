@@ -1,0 +1,120 @@
+package main_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	shopmain "github.com/gosuda/spira/example/shop"
+)
+
+func probeObjectCount(t *testing.T, dsn string, where string) int64 {
+	t.Helper()
+	probe, err := db.Open("sqlite", dsn)
+	if err != nil || probe == nil {
+		t.Fatalf("reopen probe(%q): %v", dsn, err)
+		return -1
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	query := "SELECT COUNT(*) FROM sqlite_master"
+	if where != "" {
+		query += " WHERE " + where
+	}
+	rows, qerr := probe.QueryContext(ctx, query)
+	if qerr != nil || rows == nil {
+		if serr := probe.Stop(ctx); serr != nil {
+			t.Errorf("stop probe: %v", serr)
+		}
+		t.Fatalf("probe sqlite_master: %v", qerr)
+		return -1
+	}
+	var count int64
+	if rows.Next() {
+		if serr := rows.Scan(&count); serr != nil {
+			t.Fatalf("scan sqlite_master count: %v", serr)
+		}
+	}
+	if cerr := rows.Close(); cerr != nil {
+		t.Errorf("close probe rows: %v", cerr)
+	}
+	if serr := probe.Stop(ctx); serr != nil {
+		t.Errorf("stop probe: %v", serr)
+	}
+	return count
+}
+
+func TestAssembleClosesPoolOnBadListenAddress(t *testing.T) {
+	for i := range 2 {
+		dsn := fmt.Sprintf("file:spira_cleanup_addr_%d?mode=memory&cache=shared", i)
+		cfg := shopmain.Settings{
+			Addr:       "not-a-host-port",
+			DSN:        dsn,
+			ViteOrigin: "http://127.0.0.1:5173",
+			PublicURL:  "http://127.0.0.1:8080",
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		_, err := shopmain.AssembleForTest(ctx, cfg, nil)
+		cancel()
+		if err == nil {
+			t.Fatal("AssembleForTest with bad address succeeded; want error")
+		}
+		if got := probeObjectCount(t, dsn, "type = 'table' AND name = 'orders'"); got != 0 {
+			t.Fatalf("surviving orders table count = %d, want 0", got)
+		}
+	}
+}
+
+func TestAssembleClosesPoolOnMigrationFailureAndCancel(t *testing.T) {
+	dsn := "file:spira_cleanup_mig?mode=memory&cache=shared"
+	hold, herr := db.Open("sqlite", dsn)
+	if herr != nil || hold == nil {
+		t.Fatalf("open hold pool: %v", herr)
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := hold.ExecContext(ctx, "CREATE VIEW products AS SELECT 1 AS x"); err != nil {
+		if serr := hold.Stop(ctx); serr != nil {
+			t.Errorf("stop hold: %v", serr)
+		}
+		t.Fatalf("seed conflict view: %v", err)
+	}
+	cfg := shopmain.Settings{
+		Addr:       "127.0.0.1:0",
+		DSN:        dsn,
+		ViteOrigin: "http://127.0.0.1:5173",
+		PublicURL:  "http://127.0.0.1:8080",
+	}
+	if _, aerr := shopmain.AssembleForTest(ctx, cfg, nil); aerr == nil {
+		if serr := hold.Stop(ctx); serr != nil {
+			t.Errorf("stop hold: %v", serr)
+		}
+		t.Fatal("AssembleForTest succeeded despite conflicting schema")
+	}
+	if serr := hold.Stop(ctx); serr != nil {
+		t.Fatalf("stop hold pool: %v", serr)
+	}
+	if got := probeObjectCount(t, dsn, ""); got != 0 {
+		t.Fatalf("surviving objects = %d, want 0", got)
+	}
+
+	cancelDSN := "file:spira_cleanup_cancel?mode=memory&cache=shared"
+	canceledCtx, cancelNow := context.WithCancel(t.Context())
+	cancelNow()
+	_, cerr := shopmain.AssembleForTest(canceledCtx, shopmain.Settings{
+		Addr:       "127.0.0.1:0",
+		DSN:        cancelDSN,
+		ViteOrigin: "http://127.0.0.1:5173",
+		PublicURL:  "http://127.0.0.1:8080",
+	}, nil)
+	if !errors.Is(cerr, context.Canceled) {
+		t.Fatalf("canceled AssembleForTest = %v, want context.Canceled", cerr)
+	}
+	if got := probeObjectCount(t, cancelDSN, ""); got != 0 {
+		t.Fatalf("surviving objects after cancel = %d, want 0", got)
+	}
+}

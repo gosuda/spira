@@ -1,0 +1,174 @@
+package db_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+)
+
+func TestPrivateMemoryDefaultsToSingleConnection(t *testing.T) {
+	for _, dsn := range []string{":memory:", "file::memory:", "file:priv_mem?mode=memory"} {
+		t.Run(dsn, func(t *testing.T) {
+			if _, err := db.Open("sqlite", dsn, db.PoolOptions{MaxOpenConns: 2}); err == nil {
+				t.Fatalf("Open(%q, MaxOpenConns=2) succeeded; want rejection", dsn)
+			}
+			pool := openRawPool(t, dsn)
+			if got := pool.Stats().MaxOpenConnections; got != 1 {
+				t.Fatalf("MaxOpenConnections = %d, want 1", got)
+			}
+			execKeep(t, pool, "CREATE TABLE keep (n integer not null)")
+			execKeep(t, pool, "INSERT INTO keep (n) VALUES (7)")
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			held, err := pool.QueryContext(ctx, "SELECT n FROM keep")
+			if err != nil {
+				t.Fatalf("first query: %v", err)
+				return
+			}
+			shortCtx, shortCancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			extra, err := pool.QueryContext(shortCtx, "SELECT n FROM keep")
+			shortCancel()
+			closeRows(t, held)
+			if err == nil {
+				closeRows(t, extra)
+				t.Fatal("nested checkout on private memory pool succeeded; want deadline")
+				return
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("nested checkout = %v, want DeadlineExceeded", err)
+			}
+			if n := countKeepRows(t, ctx, pool); n != 1 {
+				t.Fatalf("rows after release = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestSharedMemoryAndFileKeepConcurrentConnections(t *testing.T) {
+	sharedDSN := fmt.Sprintf("file:shared_mem_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	fileDSN := filepath.Join(t.TempDir(), "file_pool.db")
+	for _, tc := range []struct {
+		name string
+		dsn  string
+	}{
+		{name: "shared_memory", dsn: sharedDSN},
+		{name: "file", dsn: fileDSN},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, err := db.Open("sqlite", tc.dsn, db.PoolOptions{MaxOpenConns: 2, MaxIdleConns: 2})
+			if err != nil || pool == nil {
+				t.Fatalf("Open(%q): %v", tc.dsn, err)
+				return
+			}
+			t.Cleanup(func() {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer cancel()
+				if serr := pool.Stop(stopCtx); serr != nil {
+					t.Errorf("Stop(%q): %v", tc.dsn, serr)
+				}
+			})
+			if got := pool.Stats().MaxOpenConnections; got != 2 {
+				t.Fatalf("MaxOpenConnections = %d, want 2", got)
+			}
+			execKeep(t, pool, "CREATE TABLE keep (n integer not null)")
+			execKeep(t, pool, "INSERT INTO keep (n) VALUES (9)")
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			held, err := pool.QueryContext(ctx, "SELECT n FROM keep")
+			if err != nil {
+				t.Fatalf("first query: %v", err)
+				return
+			}
+			defer closeRows(t, held)
+			if n := countKeepRows(t, ctx, pool); n != 1 {
+				t.Fatalf("concurrent checkout count = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func startBlockedPoolQuery(t *testing.T, ctx context.Context) (*db.Pool, chan struct{}, *stopOutcome) {
+	t.Helper()
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	blocker := registerBlockingFunction(ctx, started, release)
+	pool := openPool(t)
+	statement := &stopOutcome{done: make(chan struct{})}
+	detached(func() {
+		_, qerr := pool.ExecContext(ctx, "SELECT "+blocker+"()")
+		statement.err.WithLock(func(e *error) { *e = qerr })
+		close(statement.done)
+	})
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("blocking statement did not start")
+	}
+	return pool, release, statement
+}
+
+func awaitStopJoin(t *testing.T, ctx context.Context, statement *stopOutcome, second *stopOutcome) {
+	t.Helper()
+	select {
+	case <-statement.done:
+	case <-ctx.Done():
+		t.Fatal("blocked statement did not finish")
+	}
+	select {
+	case <-second.done:
+	case <-ctx.Done():
+		t.Fatal("second Stop did not finish after release")
+	}
+	var secondErr error
+	second.err.WithLock(func(e *error) { secondErr = *e })
+	if secondErr != nil {
+		t.Fatalf("second Stop = %v, want nil", secondErr)
+	}
+}
+
+func TestPoolStopRejectsNewWorkAndJoinsSingleClose(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool, release, statement := startBlockedPoolQuery(t, ctx)
+
+	shortCtx, shortCancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer shortCancel()
+	if serr := pool.Stop(shortCtx); !errors.Is(serr, context.DeadlineExceeded) {
+		close(release)
+		t.Fatalf("short Stop = %v, want DeadlineExceeded", serr)
+	}
+	if _, qerr := pool.QueryContext(ctx, "SELECT 1"); !errors.Is(qerr, db.ErrUnavailable) || !strings.Contains(qerr.Error(), "database is closed") {
+		close(release)
+		t.Fatalf("query during close = %v, want ErrUnavailable database is closed", qerr)
+	}
+	if got := pool.Prepared(); got != 0 {
+		close(release)
+		t.Fatalf("Prepared during close = %d, want 0", got)
+	}
+	second := &stopOutcome{done: make(chan struct{})}
+	detached(func() {
+		serr := pool.Stop(ctx)
+		second.err.WithLock(func(e *error) { *e = serr })
+		close(second.done)
+	})
+	select {
+	case <-second.done:
+		close(release)
+		t.Fatal("second Stop returned before blocked statement finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(release)
+	awaitStopJoin(t, ctx, statement, second)
+	if got := pool.Prepared(); got != 0 {
+		t.Fatalf("Prepared after close = %d, want 0", got)
+	}
+	if afterErr := pool.Stop(ctx); afterErr != nil {
+		t.Fatalf("subsequent Stop = %v, want nil", afterErr)
+	}
+}

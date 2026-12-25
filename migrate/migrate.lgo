@@ -134,7 +134,24 @@ func appliedNames(ctx context.Context, q db.Querier) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: applied steps: %w", err))
 	}
+	slices.SortFunc(names, func(a, b string) int {
+		return strings.Compare(a+".up.sql", b+".up.sql")
+	})
 	return names, nil
+}
+
+func validateSteps(steps const []Step) error {
+	seen := make(map[string]bool, len(steps))
+	for _, s := range steps {
+		if s.Name == "" {
+			return ErrOrderMismatch.Wrap(errors.New("migrate: step name must not be empty"))
+		}
+		if _, dup := seen[s.Name]; dup {
+			return ErrOrderMismatch.Wrap(fmt.Errorf("migrate: duplicate step %q", s.Name))
+		}
+		seen[s.Name] = true
+	}
+	return nil
 }
 
 func ensureTable(ctx context.Context, p *db.Pool) error {
@@ -169,6 +186,9 @@ func Apply(ctx context.Context, p *db.Pool, steps const []Step) error {
 }
 
 func applyLocked(ctx context.Context, p *db.Pool, steps const []Step) error {
+	if err := validateSteps(steps); err != nil {
+		return err
+	}
 	if err := ensureTable(ctx, p); err != nil {
 		return err
 	}
@@ -188,23 +208,51 @@ func applyLocked(ctx context.Context, p *db.Pool, steps const []Step) error {
 }
 
 func applyStep(ctx context.Context, p *db.Pool, s Step) error {
+	ddlDone := false
 	_, err := db.InTx[int](ctx, p, func(tx *db.Tx) (int, error) {
 		if _, err := db.Exec(ctx, tx, s.Up); err != nil {
 			return 0, upErr(p.Dialect(), s.Name, err)
 		}
+		ddlDone = true
 		if err := recordStep(ctx, p, tx, s.Name); err != nil {
 			return 0, err
 		}
 		return 0, nil
 	})
-	return err
+	return classifyTxStepErr(txStepPhase{dialect: p.Dialect(), name: s.Name, dir: "up", ddlDone: ddlDone}, err)
 }
 
 func recordStep(ctx context.Context, p *db.Pool, tx *db.Tx, name string) error {
 	if _, err := db.Exec(ctx, tx, insertApplied(p.Dialect()), name, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		if isMySQLDialect(p.Dialect()) {
+			return ErrPartialDDL.Wrap(fmt.Errorf("migrate: %s up applied DDL before ledger insert failed; inspect schema and %s: %w", name, migrationsTable, err))
+		}
 		return ErrUnavailable.Wrap(fmt.Errorf("migrate: record %s: %w", name, err))
 	}
 	return nil
+}
+
+type txStepPhase struct {
+	dialect db.Dialect
+	name    string
+	dir     string
+	ddlDone bool
+}
+
+func classifyTxStepErr(phase txStepPhase, err error) error {
+	if err == nil {
+		return nil
+	}
+	if phase.ddlDone && isMySQLDialect(phase.dialect) {
+		if errors.Is(err, ErrPartialDDL) {
+			return err
+		}
+		return ErrPartialDDL.Wrap(fmt.Errorf("migrate: %s %s commit failed after DDL; inspect schema and %s: %w", phase.name, phase.dir, migrationsTable, err))
+	}
+	if !phase.ddlDone && (errors.Is(err, db.ErrUnavailable) || fault.Of(err) == nil) {
+		return ErrUnavailable.Wrap(fmt.Errorf("migrate: %s %s: %w", phase.name, phase.dir, err))
+	}
+	return err
 }
 
 func upErr(d db.Dialect, name string, err error) error {
@@ -247,6 +295,9 @@ func rollbackLocked(ctx context.Context, p *db.Pool, steps const []Step, count i
 	if count == 0 {
 		return nil
 	}
+	if err := validateSteps(steps); err != nil {
+		return err
+	}
 	if err := ensureTable(ctx, p); err != nil {
 		return err
 	}
@@ -257,41 +308,39 @@ func rollbackLocked(ctx context.Context, p *db.Pool, steps const []Step, count i
 	if count < 0 || count > len(applied) {
 		return ErrOrderMismatch.Wrap(fmt.Errorf("migrate: cannot roll back %d of %d applied steps", count, len(applied)))
 	}
+	if err := prefixError(applied, steps); err != nil {
+		return err
+	}
 	for i := len(applied) - 1; i >= len(applied)-count; i-- {
-		s, ok := findStep(steps, applied[i])
-		if !ok {
-			return ErrOrderMismatch.Wrap(fmt.Errorf("migrate: applied step %q is not in the given steps", applied[i]))
-		}
-		if err := rollbackStep(ctx, p, s); err != nil {
+		if err := rollbackStep(ctx, p, steps[i]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func findStep(steps const []Step, name string) (Step, bool) {
-	for _, s := range steps {
-		if s.Name == name {
-			return s, true
-		}
-	}
-	return Step{}, false
-}
-
 func rollbackStep(ctx context.Context, p *db.Pool, s Step) error {
+	ddlDone := false
 	_, err := db.InTx[int](ctx, p, func(tx *db.Tx) (int, error) {
 		if _, err := db.Exec(ctx, tx, s.Down); err != nil {
 			return 0, downErr(p.Dialect(), s.Name, err)
 		}
+		ddlDone = true
 		if _, err := db.Exec(ctx, tx, deleteApplied(p.Dialect()), s.Name); err != nil {
+			if isMySQLDialect(p.Dialect()) {
+				return 0, ErrPartialDDL.Wrap(fmt.Errorf("migrate: %s down applied DDL before ledger delete failed; inspect schema and %s: %w", s.Name, migrationsTable, err))
+			}
 			return 0, ErrUnavailable.Wrap(fmt.Errorf("migrate: unrecord %s: %w", s.Name, err))
 		}
 		return 0, nil
 	})
-	return err
+	return classifyTxStepErr(txStepPhase{dialect: p.Dialect(), name: s.Name, dir: "down", ddlDone: ddlDone}, err)
 }
 
 func CheckReversible(ctx context.Context, p *db.Pool, steps const []Step) error {
+	if err := validateSteps(steps); err != nil {
+		return err
+	}
 	if err := requireEmpty(ctx, p); err != nil {
 		return err
 	}

@@ -1,0 +1,113 @@
+package migrate_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/migrate"
+)
+
+func TestDuplicateStepNamesRejectedBeforeChanges(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := openPool(t)
+	dup := []migrate.Step{
+		{Name: "001_init", Up: "CREATE TABLE t1 (id INTEGER)", Down: "DROP TABLE t1"},
+		{Name: "001_init", Up: "CREATE TABLE t2 (id INTEGER)", Down: "DROP TABLE t2"},
+	}
+	if err := migrate.Apply(ctx, pool, dup); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("Apply(dup) = %v, want migrate.ErrOrderMismatch", err)
+	}
+	if err := migrate.Rollback(ctx, pool, dup, 1); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("Rollback(dup) = %v, want migrate.ErrOrderMismatch", err)
+	}
+}
+
+func TestFilenameOrderIgnoresLedgerCollation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := openPool(t)
+	if _, err := db.Exec(ctx, pool, "CREATE TABLE spira_migrations (name TEXT PRIMARY KEY COLLATE NOCASE, applied_at TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	steps := []migrate.Step{
+		{Name: "001-a", Up: "CREATE TABLE step_first (id INTEGER)", Down: "DROP TABLE step_first"},
+		{Name: "001", Up: "CREATE TABLE step_second (id INTEGER)", Down: "DROP TABLE step_second"},
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatalf("second Apply: %v", err)
+	}
+	wrongPrefix := []migrate.Step{
+		{Name: "001-b", Up: "CREATE TABLE step_other (id INTEGER)", Down: "DROP TABLE step_other"},
+		steps[1],
+	}
+	if err := migrate.Apply(ctx, pool, wrongPrefix); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("wrongPrefix Apply = %v, want ErrOrderMismatch", err)
+	}
+	if err := migrate.Rollback(ctx, pool, steps, 1); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if got := storedNames(t, pool); !slices.Equal(got, []string{"001-a"}) {
+		t.Fatalf("storedNames = %v, want [001-a]", got)
+	}
+}
+
+func TestClassifyTxStepErrMySQLPartialDDL(t *testing.T) {
+	boom := errors.New("commit interrupted")
+	gotMySQL := migrate.ClassifyTxStepErrForTest(db.MySQL{}, "0002_idx", "up", true)(boom)
+	if !errors.Is(gotMySQL, migrate.ErrPartialDDL) || !errors.Is(gotMySQL, boom) {
+		t.Fatalf("MySQL after DDL = %v, want ErrPartialDDL wrapping boom", gotMySQL)
+	}
+	if !strings.Contains(gotMySQL.Error(), "0002_idx up") {
+		t.Fatalf("MySQL error %q lacks step and direction", gotMySQL.Error())
+	}
+	preDDL := migrate.ClassifyTxStepErrForTest(db.MySQL{}, "0002_idx", "up", false)(boom)
+	if !errors.Is(preDDL, migrate.ErrUnavailable) {
+		t.Fatalf("MySQL before DDL = %v, want ErrUnavailable", preDDL)
+	}
+	pgAfter := migrate.ClassifyTxStepErrForTest(db.Postgres{}, "0002_idx", "down", true)(db.ErrUnavailable.Wrap(boom))
+	if errors.Is(pgAfter, migrate.ErrPartialDDL) {
+		t.Fatalf("Postgres after DDL = %v, must not report ErrPartialDDL", pgAfter)
+	}
+}
+
+func TestNetworkFingerprintQueriesCoverDimensionsConstraintsAndIndexes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		dialect db.Dialect
+		tokens  []string
+	}{
+		{
+			name:    "postgres",
+			dialect: db.Postgres{},
+			tokens:  []string{"ordinal_position", "character_maximum_length", "numeric_precision", "numeric_scale", "table_constraints", "pg_index"},
+		},
+		{
+			name:    "mysql",
+			dialect: db.MySQL{},
+			tokens:  []string{"ordinal_position", "column_type", "character_maximum_length", "numeric_scale", "information_schema.statistics", "referenced_table_name"},
+		},
+		{
+			name:    "mssql",
+			dialect: db.MSSQL{},
+			tokens:  []string{"ordinal_position", "character_maximum_length", "numeric_precision", "numeric_scale", "sys.indexes", "sys.foreign_key_columns"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			joined := strings.Join(migrate.FingerprintQueriesForTest(tc.dialect), "\n")
+			for _, tok := range tc.tokens {
+				if !strings.Contains(joined, tok) {
+					t.Errorf("%s fingerprint queries missing %q", tc.name, tok)
+				}
+			}
+		})
+	}
+}

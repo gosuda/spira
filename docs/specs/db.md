@@ -107,13 +107,14 @@ func ClassifyDriverError(d Dialect, cause error) error
 - `DialectOf` MUST return `MSSQL` for the driver name `sqlserver`.
 - `Open` MUST record the dialect that `DialectOf` returns for that driver and DSN.
 - `Open` MUST bound each pool.
-- By default, SQLite pools MUST allow 4 open connections and 2 idle connections.
+- By default, file-backed and explicitly shared (`cache=shared`) SQLite pools MUST allow 4 open connections and 2 idle connections.
+- By default, private in-memory SQLite pools (`:memory:` and `file:` memory URIs without `cache=shared`) MUST allow 1 open connection and 1 idle connection, and `Open` MUST reject an explicit `MaxOpenConns > 1` on a private memory DSN; callers holding open `sql.Rows` on a private memory pool MUST close them or reuse their transaction before starting another checkout.
 - By default, network engine pools MUST allow 10 open connections and 5 idle connections.
 - File-backed and network pools MUST default to 30-minute lifetime expiry and 5-minute idle expiry.
 - Outside in-memory SQLite DSNs, a nonzero `PoolOptions` field MUST override its default.
 - When several `PoolOptions` sets arrive, `Open` MUST take each field from the first set that leaves it nonzero.
 - `Open` MUST disable age and idle eviction for in-memory SQLite DSNs.
-- An in-memory SQLite pool MUST preserve its resolved open-connection limit.
+- An explicitly shared in-memory SQLite pool MUST preserve its resolved open-connection limit.
 - An in-memory SQLite pool MUST raise a resolved idle-connection limit below one to one.
 - Larger resolved idle limits MUST remain effective up to a positive open-connection limit.
 - Only `file:` URI query parameters MUST affect SQLite memory classification.

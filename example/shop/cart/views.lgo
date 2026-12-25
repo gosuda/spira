@@ -36,8 +36,8 @@ func Items(items const []store.ListCartItemsRow) view.Node {
 				view.Span(view.T($"x {item.Quantity}")),
 				view.Form(
 					view.Attr("method", "post"),
-					view.Attr("action", $"/cart/items/{item.ID}/remove"),
-					view.Hx("post", $"/cart/items/{item.ID}/remove"),
+					view.Attr("action", $"/cart/items/{item.LineToken}/remove"),
+					view.Hx("post", $"/cart/items/{item.LineToken}/remove"),
 					view.Hx("target", "closest li"),
 					view.Hx("swap", "outerHTML"),
 					view.Button(view.Attr("type", "submit"), view.T("Remove")),

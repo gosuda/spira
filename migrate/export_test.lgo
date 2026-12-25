@@ -1,0 +1,13 @@
+package migrate
+
+import "github.com/gosuda/spira/db"
+
+func ClassifyTxStepErrForTest(d db.Dialect, name string, dir string, ddlDone bool) func(error) error {
+	return func(err error) error {
+		return classifyTxStepErr(txStepPhase{dialect: d, name: name, dir: dir, ddlDone: ddlDone}, err)
+	}
+}
+
+func FingerprintQueriesForTest(d db.Dialect) []string {
+	return fingerprintQueries(d)
+}

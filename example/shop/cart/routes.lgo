@@ -111,7 +111,7 @@ func (f *Feature) remove(ctx *web.Context) (web.Reply, error) {
 	if err != nil {
 		return nil, err
 	}
-	args := store.RemoveCartItemArgs{ID: store.CartItemID(id), OwnerKind: kind, OwnerKey: key}
+	args := store.RemoveCartItemArgs{LineToken: id, OwnerKind: kind, OwnerKey: key}
 	if _, err := store.RemoveCartItem(call, f.DB, args); err != nil {
 		return nil, fmt.Errorf("cart: remove item: %w", err)
 	}
