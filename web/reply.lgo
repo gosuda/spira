@@ -253,6 +253,10 @@ func (r *Router) writeStream(ctx *Context, s Stream) error {
 	writeHead(ctx, http.StatusOK)
 	fw := newFlushWriter(w)
 	if err := s.Write(fw); err != nil {
+		if w.wrote {
+			slog.Error("web: stream failed after commit", "method", ctx.Request.Method, "path", ctx.Request.URL.Path, "error", err)
+			panic(http.ErrAbortHandler)
+		}
 		return fmt.Errorf("web: stream: %w", err)
 	}
 	return nil

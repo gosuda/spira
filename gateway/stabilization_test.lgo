@@ -1,0 +1,117 @@
+package gateway_test
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/gateway"
+	"github.com/gosuda/spira/resilience"
+)
+
+type firstByteErrReader struct {
+	data []byte
+	err  error
+	done bool
+}
+
+func (r *firstByteErrReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, r.err
+}
+
+func (r *firstByteErrReader) Close() error {
+	return nil
+}
+
+func TestPeekEmptyPreservesErrorWithFirstByte(t *testing.T) {
+	var hits sync.Locked[int]
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.WithLock(func(n *int) { *n = *n + 1 })
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/api", To: []string{up.URL}}}, resilience.Policy{Timeout: time.Second})
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/api/upload", &firstByteErrReader{data: []byte("x"), err: io.ErrUnexpectedEOF})
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rec.Code)
+	}
+	var gotHits int
+	hits.WithLock(func(n *int) { gotHits = *n })
+	if gotHits != 0 {
+		t.Fatalf("upstream hits = %d, want 0", gotHits)
+	}
+}
+
+func TestPeekEmptyDeliversByteOnEOF(t *testing.T) {
+	var gotBody sync.Locked[string]
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, rerr := io.ReadAll(r.Body)
+		if rerr != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		gotBody.WithLock(func(s *string) { *s = string(b) })
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/api", To: []string{up.URL}}}, resilience.Policy{Timeout: time.Second})
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/api/upload", &firstByteErrReader{data: []byte("z"), err: io.EOF})
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body string
+	gotBody.WithLock(func(s *string) { body = *s })
+	if body != "z" {
+		t.Fatalf("upstream body = %q, want %q", body, "z")
+	}
+}
+
+func TestPeekEmptyZeroByteEOFEmptyBody(t *testing.T) {
+	var gotBody sync.Locked[string]
+	var hits sync.Locked[int]
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.WithLock(func(n *int) { *n = *n + 1 })
+		b, rerr := io.ReadAll(r.Body)
+		if rerr != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		gotBody.WithLock(func(s *string) { *s = string(b) })
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/api", To: []string{up.URL}}}, resilience.Policy{Timeout: time.Second})
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/api/upload", &firstByteErrReader{data: nil, err: io.EOF})
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body string
+	var gotHits int
+	gotBody.WithLock(func(s *string) { body = *s })
+	hits.WithLock(func(n *int) { gotHits = *n })
+	if gotHits != 1 || !bytes.Equal([]byte(body), nil) {
+		t.Fatalf("hits=%d body=%q, want 1 and empty", gotHits, body)
+	}
+}

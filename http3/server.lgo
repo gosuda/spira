@@ -37,13 +37,24 @@ type serverState struct {
 }
 
 type serverRun struct {
-	inner      *web.Server
-	h3         *logoshttp.H3Server?
-	udpConn    net.PacketConn?
-	join       *joinState
-	tcpAddr    string
-	udpAddr    string
-	udpPort    int
+	inner   *web.Server
+	h3      *logoshttp.H3Server?
+	udpConn net.PacketConn?
+	join    *joinState
+	tcpAddr string
+	udpAddr string
+	udpPort int
+	udpDead sync.Locked[bool]
+}
+
+func (r *serverRun) isUDPLive() bool {
+	dead := false
+	r.udpDead.WithLock(func(flag *bool) { dead = *flag })
+	return !dead
+}
+
+func (r *serverRun) markUDPDead() {
+	r.udpDead.WithLock(func(flag *bool) { *flag = true })
 }
 
 type h3Bound struct {
@@ -77,7 +88,7 @@ func (s *Server) advertised() (int, bool) {
 	open := false
 	s.state.WithLock(func(st *serverState) {
 		held := st.run
-		if held != nil && held.udpPort != 0 {
+		if held != nil && held.udpPort != 0 && held.isUDPLive() {
 			port = held.udpPort
 			open = true
 		}
@@ -308,19 +319,23 @@ func (s *Server) serve(startCtx context.Context, inner *web.Server, tcpAddr stri
 	udpPort := 0
 	var h3srv *logoshttp.H3Server?
 	var udpConn net.PacketConn?
+	js := &joinState{done: make(chan struct{})}
 	if b := bound; b != nil {
 		h3srv = b.srv
 		udpConn = b.conn
 		udpAddr = b.conn.LocalAddr().String()
 		udpPort = b.port
+	}
+	run := &serverRun{inner: inner, h3: h3srv, udpConn: udpConn, join: js, tcpAddr: tcpAddr, udpAddr: udpAddr, udpPort: udpPort}
+	if b := bound; b != nil {
 		g.Go(func(_ context.Context) error {
+			defer run.markUDPDead()
 			if serr := b.srv.Serve(b.conn); !errors.Is(serr, http.ErrServerClosed) {
 				return ErrH3Serve.Wrap(serr)
 			}
 			return nil
 		})
 	}
-	js := &joinState{done: make(chan struct{})}
 	waiter, _ := rt.NewGroup(context.WithoutCancel(startCtx), 0)
 	waiter.Go(func(_ context.Context) error {
 		js.err.WithLock(func(e *error) {
@@ -329,7 +344,7 @@ func (s *Server) serve(startCtx context.Context, inner *web.Server, tcpAddr stri
 		close(js.done)
 		return nil
 	})
-	return &serverRun{inner: inner, h3: h3srv, udpConn: udpConn, join: js, tcpAddr: tcpAddr, udpAddr: udpAddr, udpPort: udpPort}
+	return run
 }
 
 func (s *Server) Stop(ctx context.Context) error {

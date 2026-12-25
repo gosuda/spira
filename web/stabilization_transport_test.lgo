@@ -1,0 +1,189 @@
+package web_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"net/textproto"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/web"
+)
+
+func TestInterimStatusesDoNotFreezeFinalStatus(t *testing.T) {
+	r := web.NewRouter()
+	var seenStage sync.Locked[int]
+	r.Use(func(next web.Handler) web.Handler {
+		return func(ctx *web.Context) (web.Reply, error) {
+			rep, err := next(ctx)
+			seenStage.WithLock(func(s *int) { *s = ctx.Status() })
+			return rep, err
+		}
+	})
+	r.Handle("GET", "/hints", func(ctx *web.Context) (web.Reply, error) {
+		return web.Delegate{To: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(http.StatusEarlyHints)
+			w.WriteHeader(http.StatusProcessing)
+			w.WriteHeader(http.StatusCreated)
+			w.WriteHeader(http.StatusNotFound)
+			if _, err := w.Write([]byte("ok")); err != nil {
+				return
+			}
+		})}, nil
+	})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	var interims sync.Locked[[]int]
+	trace := &httptrace.ClientTrace{
+		Got1xxResponse: func(code int, _ textproto.MIMEHeader) error {
+			interims.WithLock(func(list *[]int) { *list = append(*list, code) })
+			return nil
+		},
+	}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, srv.URL+"/hints", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, derr := http.DefaultClient.Do(req)
+	if derr != nil {
+		t.Fatal(derr)
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			t.Errorf("close body: %v", cerr)
+		}
+	}()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("wire status = %d, want 201", resp.StatusCode)
+	}
+	var stageStatus int
+	seenStage.WithLock(func(s *int) { stageStatus = *s })
+	if stageStatus != http.StatusCreated {
+		t.Fatalf("stage status = %d, want 201", stageStatus)
+	}
+	var gotInterims []int
+	interims.WithLock(func(list *[]int) { gotInterims = append(gotInterims, (*list)...) })
+	if len(gotInterims) != 2 || gotInterims[0] != http.StatusEarlyHints || gotInterims[1] != http.StatusProcessing {
+		t.Fatalf("interims = %v, want [103 102]", gotInterims)
+	}
+}
+
+func TestCommittedStreamErrorAbortsTransfer(t *testing.T) {
+	r := web.NewRouter()
+	r.Handle("GET", "/stream", func(ctx *web.Context) (web.Reply, error) {
+		return web.Stream{
+			ContentType: "text/plain",
+			Write: func(w io.Writer) error {
+				if _, err := w.Write([]byte("chunk1")); err != nil {
+					return err
+				}
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				return errors.New("boom")
+			},
+		}, nil
+	})
+	srv := httptest.NewServer(r)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cerr := resp.Body.Close(); cerr != nil {
+			t.Errorf("close body: %v", cerr)
+		}
+	}()
+	data, rerr := io.ReadAll(resp.Body)
+	if rerr == nil {
+		t.Fatalf("expected truncated/aborted read error, got clean EOF with body %q", string(data))
+	}
+}
+
+func raceServe(ctx context.Context, srv *web.Server, l1 net.Listener, l2 net.Listener) ([2]error, error) {
+	gate := make(chan struct{})
+	var errs sync.Locked[[2]error]
+	go group (ctx) {
+		go func() error {
+			<-gate
+			e := srv.Serve(context.Background(), l1)
+			errs.WithLock(func(a *[2]error) { a[0] = e })
+			return nil
+		}()
+		go func() error {
+			<-gate
+			e := srv.Serve(context.Background(), l2)
+			errs.WithLock(func(a *[2]error) { a[1] = e })
+			return nil
+		}()
+		go func() error {
+			close(gate)
+			return nil
+		}()
+	}
+	var out [2]error
+	errs.WithLock(func(a *[2]error) { out = *a })
+	return out, nil
+}
+
+func TestConcurrentServeLeavesRejectedListenerUsable(t *testing.T) {
+	r := web.NewRouter()
+	r.Handle("GET", "/ok", func(ctx *web.Context) (web.Reply, error) {
+		return web.Raw{Status: http.StatusOK, ContentType: "text/plain", Bytes: []byte("ok")}, nil
+	})
+	l1, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		if cerr := l1.Close(); cerr != nil {
+			t.Errorf("close l1: %v", cerr)
+		}
+		t.Fatal(err)
+	}
+	srv := &web.Server{Router: r, ShutdownGrace: time.Second}
+	errs, rerr := raceServe(t.Context(), srv, l1, l2)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("expected exactly one Serve to succeed, got errs=%v", errs)
+	}
+	loser := l1
+	if errs[0] == nil {
+		loser = l2
+	}
+	if err := srv.Stop(t.Context()); err != nil {
+		t.Errorf("stop winner: %v", err)
+	}
+	reused := &web.Server{Router: r, ShutdownGrace: time.Second}
+	if err := reused.Serve(t.Context(), loser); err != nil {
+		t.Fatalf("rejected listener could not be reused: %v", err)
+	}
+	defer func() {
+		if err := reused.Stop(t.Context()); err != nil {
+			t.Errorf("stop reused: %v", err)
+		}
+	}()
+	resp, gerr := http.Get("http://" + loser.Addr().String() + "/ok")
+	if gerr != nil {
+		t.Fatalf("GET on reused rejected listener failed: %v", gerr)
+	}
+	if cerr := resp.Body.Close(); cerr != nil {
+		t.Errorf("close resp: %v", cerr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+}
