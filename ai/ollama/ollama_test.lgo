@@ -51,7 +51,8 @@ type markerTripper struct {
 func (m *markerTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
 	clone.Header.Set(testMarkerName, testMarkerValue)
-	return m.base.RoundTrip(clone)
+	resp := m.base.RoundTrip(clone)?
+	return resp, nil
 }
 
 func admitted(r *http.Request) bool {

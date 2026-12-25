@@ -79,7 +79,7 @@ func TestBindWrongTypesAndDuplicatesAreRejected(t *testing.T) {
 	}
 	for _, field := range []string{"Count", "Price", "Ratio", "Limit"} {
 		if (seen[field] ?? "") != "format" {
-			t.Fatalf("field %s rule %q want format", field, seen[field])
+			t.Fatalf("field %s rule %q want format", field, (seen[field] ?? ""))
 			return
 		}
 	}
@@ -104,4 +104,3 @@ func TestFormBodyOverSmallMaxBodyIsRejected(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	assertProblemJSON(t, call(t, r, req), http.StatusRequestEntityTooLarge)
 }
-

@@ -177,7 +177,8 @@ func (grd *requestGuard) httpClient(t *testing.T) *http.Client {
 func (m *markedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	dup := req.Clone(req.Context())
 	dup.Header.Set(testMarkHeader, m.want)
-	return m.base.RoundTrip(dup)
+	resp := m.base.RoundTrip(dup)?
+	return resp, nil
 }
 
 func strangerRow(r *http.Request, age string) string {

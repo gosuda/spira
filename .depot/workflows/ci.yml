@@ -1,0 +1,463 @@
+name: CI
+
+# Depot-native CI workflow (twin of .github/ci.yml -> .github/workflows/ci.yml).
+
+"on":
+  push:
+    branches:
+      - main
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}"
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+env:
+  GOENV: "off"
+  GOCACHEPROG: ""
+
+jobs:
+  toolchain:
+    name: Build pinned LoGOs baseline
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      logos_sha: "${{ steps.pin.outputs.logos_sha }}"
+      persistence: "${{ steps.scope.outputs.persistence }}"
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify persistence scope
+        id: scope
+        run: |
+          set -euo pipefail
+          run_engines=true
+          case "${{ github.event_name }}" in
+            pull_request)
+              base_sha="${{ github.event.pull_request.base.sha }}"
+              git fetch --no-tags --depth=64 origin "$base_sha" 2>/dev/null || git fetch --no-tags origin "${{ github.base_ref }}"
+              if ! git diff --name-only "$base_sha" HEAD | grep -Eq '^(db/|orm/|migrate/|ai/session/|ai/rag/|cmd/sqlc-gen-spira/|cmd/spira/|example/shop/db/|scripts/engines|go\.mod$|go\.sum$|logos\.toml$|justfile$|\.github/|\.depot/)'; then
+                run_engines=false
+              fi
+              ;;
+          esac
+          printf 'persistence=%s\n' "$run_engines" >> "$GITHUB_OUTPUT"
+
+      - name: Read and validate LoGOs revision pin
+        id: pin
+        run: |
+          set -euo pipefail
+          test -f .github/logos-revision
+          pin="$(tr -d '[:space:]' < .github/logos-revision)"
+          if [[ ! "$pin" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'ci: invalid .github/logos-revision %q\n' "$pin" >&2
+            exit 1
+          fi
+          grep -qx 'cgo = "forbid"' logos.toml
+          printf 'logos_sha=%s\n' "$pin" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned upstream Go 1.27.5
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          curl -fsSL -o "$RUNNER_TEMP/go1.27.5.tar.gz" "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+          printf '%s  %s\n' \
+            "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" \
+            "$RUNNER_TEMP/go1.27.5.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/go1.27.5"
+          tar -xzf "$RUNNER_TEMP/go1.27.5.tar.gz" -C "$RUNNER_TEMP/go1.27.5" --strip-components=1
+          rm -f "$RUNNER_TEMP/go1.27.5.tar.gz"
+          test "$(env -u GOROOT -u GOCACHEPROG GOENV=off GOTOOLCHAIN=local "$RUNNER_TEMP/go1.27.5/bin/go" version)" = "go version go1.27.5 linux/amd64"
+
+      - name: Restore cached LoGOs toolchain archive
+        id: tc-cache
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: "~/logos-cache"
+          key: "logos-tc-linux-amd64-go1.27.5-${{ steps.pin.outputs.logos_sha }}"
+
+      - name: Build exact LoGOs toolchain when uncached
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          pin="${{ steps.pin.outputs.logos_sha }}"
+          logos_dir="$RUNNER_TEMP/logos-src"
+          mkdir -p "$logos_dir" "$HOME/logos-cache"
+          git -C "$logos_dir" init --quiet
+          git -C "$logos_dir" remote add origin https://github.com/gosuda/LoGOs.git
+          if ! git -C "$logos_dir" fetch --no-tags --depth=1 origin "$pin"; then
+            printf 'ci: failed to fetch pinned gosuda/LoGOs revision %s\n' "$pin" >&2
+            exit 1
+          fi
+          git -C "$logos_dir" checkout --quiet FETCH_HEAD
+          test "$(git -C "$logos_dir" rev-parse HEAD)" = "$pin"
+          (
+            cd "$logos_dir/src"
+            unset GOROOT GOTOOLCHAIN CGO_ENABLED GOCACHEPROG
+            GOENV=off GOROOT_BOOTSTRAP="$RUNNER_TEMP/go1.27.5" ./make.bash
+          )
+          test -x "$logos_dir/bin/logos"
+          tar --zstd -cf "$HOME/logos-cache/logos.tar.zst" -C "$logos_dir" .
+
+      - name: Verify LoGOs toolchain archive
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          pin="${{ steps.pin.outputs.logos_sha }}"
+          verify_dir="$RUNNER_TEMP/logos-verify"
+          mkdir -p "$verify_dir"
+          tar --zstd -xf "$HOME/logos-cache/logos.tar.zst" -C "$verify_dir"
+          test "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$verify_dir" rev-parse HEAD)" = "$pin"
+          "$verify_dir/bin/logos" version
+
+      - name: Save LoGOs toolchain cache
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: "~/logos-cache"
+          key: "logos-tc-linux-amd64-go1.27.5-${{ steps.pin.outputs.logos_sha }}"
+
+      - name: Upload built LoGOs toolchain artifact
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: logos-toolchain
+          path: "~/logos-cache/logos.tar.zst"
+          if-no-files-found: error
+          retention-days: 3
+
+  gate:
+    name: Spira gate (sql-check, build, lint, test, web, e2e, slop)
+    needs: [toolchain]
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          persist-credentials: false
+
+      - uses: "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131" # v7.0.0
+        with:
+          name: logos-toolchain
+          path: "~/logos-cache"
+
+      - uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1" # v7.1.0
+        with:
+          node-version: "26.13.1"
+
+      - name: Unpack toolchain and install pinned gate tools
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logos" "$RUNNER_TEMP/go1.27.5" "$HOME/.local/bin"
+          tar --zstd -xf "$HOME/logos-cache/logos.tar.zst" -C "$RUNNER_TEMP/logos"
+
+          curl -fsSL -o "$RUNNER_TEMP/go1.27.5.tar.gz" "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+          printf '%s  %s\n' \
+            "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" \
+            "$RUNNER_TEMP/go1.27.5.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/go1.27.5.tar.gz" -C "$RUNNER_TEMP/go1.27.5" --strip-components=1
+          rm -f "$RUNNER_TEMP/go1.27.5.tar.gz"
+
+          tmp_tools="$(mktemp -d)"
+          trap 'rm -rf "$tmp_tools"' EXIT
+
+          curl -fsSL -o "$tmp_tools/just.tar.gz" \
+            "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' \
+            "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e" \
+            "$tmp_tools/just.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp_tools/just.tar.gz" -C "$tmp_tools" just
+          install -m 0755 "$tmp_tools/just" "$HOME/.local/bin/just"
+
+          curl -fsSL -o "$tmp_tools/sloplint.tar.gz" \
+            "https://github.com/gosuda/sloplint/releases/download/v0.2.0/sloplint-v0.2.0-x86_64-unknown-linux-gnu.tar.gz"
+          printf '%s  %s\n' \
+            "614d74015d603adc4b34335f61d3d408c5e515f54d5a9a2cd3112d1ee82dfd85" \
+            "$tmp_tools/sloplint.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp_tools/sloplint.tar.gz" -C "$tmp_tools" sloplint
+          install -m 0755 "$tmp_tools/sloplint" "$HOME/.local/bin/sloplint"
+
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends ripgrep
+          fi
+
+          corepack enable
+          corepack prepare "$(node -p 'require("./frontend/package.json").packageManager')" --activate
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore build and module caches
+        id: spira-cache
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/spira-ci-gocache
+            ~/.local/share/pnpm/store
+          key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
+          restore-keys: |
+            spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
+
+      - name: Install Playwright Chromium shell dependencies
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: "0"
+        run: |
+          set -euo pipefail
+          pnpm config set store-dir "$HOME/.local/share/pnpm/store"
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend exec playwright install --with-deps --only-shell chromium
+
+      - name: Record exact baseline environment
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          spira_sha="$(git rev-parse HEAD)"
+          pin="$(tr -d '[:space:]' < .github/logos-revision)"
+          logos_sha="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$RUNNER_TEMP/logos" rev-parse HEAD)"
+          test "$logos_sha" = "$pin"
+          grep -qx 'cgo = "forbid"' logos.toml
+
+          logos_ver="$("$RUNNER_TEMP/logos/bin/logos" version)"
+          upstream_ver="$(env -u GOROOT -u GOCACHEPROG GOENV=off GOTOOLCHAIN=local "$RUNNER_TEMP/go1.27.5/bin/go" version)"
+          node_ver="$(node --version)"
+          pnpm_ver="$(pnpm --version)"
+          slop_ver="$(sloplint --version)"
+          just_ver="$(just --version)"
+          cc_ver="$(cc --version | head -n 1)"
+
+          {
+            printf '### Spira Gate Environment\n\n'
+            printf '| Component | Recorded Value |\n|---|---|\n'
+            printf '| Spira SHA | `%s` |\n' "$spira_sha"
+            printf '| Pinned LoGOs SHA | `%s` |\n' "$logos_sha"
+            printf '| LoGOs Toolchain | `%s` |\n' "$logos_ver"
+            printf '| Bootstrap / Upstream Go | `%s` |\n' "$upstream_ver"
+            printf '| Node | `%s` |\n' "$node_ver"
+            printf '| pnpm | `%s` |\n' "$pnpm_ver"
+            printf '| sloplint | `%s` |\n' "$slop_ver"
+            printf '| just | `%s` |\n' "$just_ver"
+            printf '| C Compiler (`-race` runtime) | `%s` |\n' "$cc_ver"
+            printf '| Cache State | `%s` |\n' "${{ steps.spira-cache.outputs.cache-hit == 'true' && 'warm' || 'cold' }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run just gate
+        env:
+          LOGOS_ROOT: "${{ runner.temp }}/logos"
+          UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
+          SPIRA_E2E_DIR: "${{ runner.temp }}/spira-e2e"
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          mkdir -p "$HOME/.cache/spira-ci-gocache"
+          GOCACHE="$HOME/.cache/spira-ci-gocache" just gate
+          printf '\nPassed `just gate` at Spira `%s` with LoGOs `%s`.\n' \
+            "$(git rev-parse HEAD)" "${{ needs.toolchain.outputs.logos_sha }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Playwright browser artifacts on failure
+        if: failure()
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: playwright-e2e-failure
+          path: "${{ runner.temp }}/spira-e2e/results"
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Save build and module caches
+        if: steps.spira-cache.outputs.cache-hit != 'true'
+        uses: "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/spira-ci-gocache
+            ~/.local/share/pnpm/store
+          key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
+
+  eject:
+    name: Isolated ejection and upstream Go parity
+    needs: [toolchain]
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          persist-credentials: false
+
+      - uses: "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131" # v7.0.0
+        with:
+          name: logos-toolchain
+          path: "~/logos-cache"
+
+      - name: Unpack toolchain, upstream Go 1.27.5, and just 1.59.0
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logos" "$RUNNER_TEMP/go1.27.5" "$HOME/.local/bin"
+          tar --zstd -xf "$HOME/logos-cache/logos.tar.zst" -C "$RUNNER_TEMP/logos"
+
+          curl -fsSL -o "$RUNNER_TEMP/go1.27.5.tar.gz" "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+          printf '%s  %s\n' \
+            "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" \
+            "$RUNNER_TEMP/go1.27.5.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/go1.27.5.tar.gz" -C "$RUNNER_TEMP/go1.27.5" --strip-components=1
+          rm -f "$RUNNER_TEMP/go1.27.5.tar.gz"
+
+          tmp_tools="$(mktemp -d)"
+          trap 'rm -rf "$tmp_tools"' EXIT
+          curl -fsSL -o "$tmp_tools/just.tar.gz" \
+            "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' \
+            "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e" \
+            "$tmp_tools/just.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp_tools/just.tar.gz" -C "$tmp_tools" just
+          install -m 0755 "$tmp_tools/just" "$HOME/.local/bin/just"
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore Go module cache
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/spira-ci-gocache
+          key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
+          restore-keys: |
+            spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
+
+      - name: Run isolated just eject and concurrent ejection check
+        env:
+          LOGOS_ROOT: "${{ runner.temp }}/logos"
+          UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          export GOCACHE="$HOME/.cache/spira-ci-gocache"
+          mkdir -p "$GOCACHE"
+          just eject
+
+          keep_a="$RUNNER_TEMP/spira-eject-keep-a"
+          GOCACHE="$RUNNER_TEMP/gocache-eject-a" just eject "$keep_a" &
+          pid_a=$!
+          GOCACHE="$RUNNER_TEMP/gocache-eject-b" just eject &
+          pid_b=$!
+          wait "$pid_a"
+          wait "$pid_b"
+          test -f "$keep_a/go.mod"
+          rm -rf -- "$keep_a"
+  engines:
+    name: Database engine matrix (PostgreSQL, MySQL, SQL Server)
+    needs: [toolchain]
+    if: needs.toolchain.outputs.persistence == 'true'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 35
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          persist-credentials: false
+
+      - uses: "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131" # v7.0.0
+        with:
+          name: logos-toolchain
+          path: "~/logos-cache"
+
+      - name: Unpack toolchain, upstream Go 1.27.5, and just 1.59.0
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logos" "$RUNNER_TEMP/go1.27.5" "$HOME/.local/bin"
+          tar --zstd -xf "$HOME/logos-cache/logos.tar.zst" -C "$RUNNER_TEMP/logos"
+
+          curl -fsSL -o "$RUNNER_TEMP/go1.27.5.tar.gz" "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+          printf '%s  %s\n' \
+            "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" \
+            "$RUNNER_TEMP/go1.27.5.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/go1.27.5.tar.gz" -C "$RUNNER_TEMP/go1.27.5" --strip-components=1
+          rm -f "$RUNNER_TEMP/go1.27.5.tar.gz"
+
+          tmp_tools="$(mktemp -d)"
+          trap 'rm -rf "$tmp_tools"' EXIT
+          curl -fsSL -o "$tmp_tools/just.tar.gz" \
+            "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' \
+            "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e" \
+            "$tmp_tools/just.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp_tools/just.tar.gz" -C "$tmp_tools" just
+          install -m 0755 "$tmp_tools/just" "$HOME/.local/bin/just"
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore Go module cache
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/spira-ci-gocache
+          key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
+          restore-keys: |
+            spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
+
+      - name: Prepare Docker daemon access
+        run: |
+          set -euo pipefail
+          if ! command -v docker >/dev/null 2>&1; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends docker.io
+          fi
+          if ! sudo -n test -S /var/run/docker.sock || ! sudo -n docker info >/dev/null 2>&1; then
+            sudo -n systemctl start docker 2>/dev/null || sudo -n service docker start 2>/dev/null || (sudo -n dockerd >"$RUNNER_TEMP/dockerd.log" 2>&1 &)
+            for _ in $(seq 1 30); do
+              if sudo -n docker info >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            sudo -n chgrp "$(id -gn)" /var/run/docker.sock
+            sudo -n chmod 0660 /var/run/docker.sock
+          fi
+          docker info >/dev/null
+
+      - name: Run just engines and summarize per-engine results
+        env:
+          LOGOS_ROOT: "${{ runner.temp }}/logos"
+          UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          export GOCACHE="$HOME/.cache/spira-ci-gocache"
+          mkdir -p "$GOCACHE"
+          log="$RUNNER_TEMP/engines.log"
+          : > "$log"
+          status=0
+          just engines 2>&1 | tee "$log" || status=$?
+
+          pg_pass="$(grep -cE -- '--- PASS: TestEngine.*Postgres' "$log" || true)"
+          my_pass="$(grep -cE -- '--- PASS: TestEngine.*MySQL' "$log" || true)"
+          ms_pass="$(grep -cE -- '--- PASS: TestEngine.*MSSQL' "$log" || true)"
+          pg_fail="$(grep -cE -- '--- FAIL: TestEngine.*Postgres' "$log" || true)"
+          my_fail="$(grep -cE -- '--- FAIL: TestEngine.*MySQL' "$log" || true)"
+          ms_fail="$(grep -cE -- '--- FAIL: TestEngine.*MSSQL' "$log" || true)"
+
+          {
+            printf '### Database Engine Matrix Results\n\n'
+            printf '| Engine | Passed Tests | Failed Tests |\n|---|---:|---:|\n'
+            printf '| PostgreSQL 18 (`pgvector`) | %s | %s |\n' "$pg_pass" "$pg_fail"
+            printf '| MySQL 9.7 | %s | %s |\n' "$my_pass" "$my_fail"
+            printf '| SQL Server 2022 | %s | %s |\n' "$ms_pass" "$ms_fail"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if (( status != 0 )); then
+            exit "$status"
+          fi
+          if (( pg_pass == 0 || my_pass == 0 || ms_pass == 0 )); then
+            printf 'ci: missing engine test execution (pg=%s, mysql=%s, mssql=%s)\n' "$pg_pass" "$my_pass" "$ms_pass" >&2
+            exit 1
+          fi

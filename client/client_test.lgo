@@ -137,7 +137,8 @@ func (m *markedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	dup := req.Clone(req.Context())
 	dup.Header.Set(testMarkHeader, m.want)
 	dup.Header.Set(testAttemptHeader, fmt.Sprint(m.tries.Add(1)))
-	return m.base.RoundTrip(dup)
+	resp := m.base.RoundTrip(dup)?
+	return resp, nil
 }
 
 func strangerRow(r *http.Request, age string) string {
@@ -159,10 +160,7 @@ type countingTransport struct {
 }
 
 func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.inner.RoundTrip(req)
-	if err != nil {
-		return resp, err
-	}
+	resp := t.inner.RoundTrip(req)?
 	t.trips.Add(1)
 	resp.Body = &countedBody{inner: resp.Body, closes: &t.closes}
 	return resp, nil

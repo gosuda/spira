@@ -124,9 +124,9 @@ These limits and timeouts apply to the LoGOs backend that `http3.Server` uses.
 - `SessionTicketsDisabled` on the effective TLS configuration MUST disable resumption.
 - Extended CONNECT over HTTP/3 MUST stay unbuilt in this server.
 - The server MUST answer an extended CONNECT request with 501 and MUST NOT pass it to the router.
-- `H3Server` MUST send `SETTINGS_ENABLE_CONNECT_PROTOCOL = 1`.
-- Peers MAY therefore attempt extended CONNECT.
-- The backend MUST answer extended CONNECT with 501 and MUST NOT call the request handler.
+- `H3Server` MUST omit `SETTINGS_ENABLE_CONNECT_PROTOCOL` from server `SETTINGS`.
+- Compliant HTTP/3 clients MUST therefore refuse extended CONNECT before opening a request stream.
+- The backend MUST answer a direct extended CONNECT stream with 501 and MUST NOT call the request handler.
 
 ### Faults
 
