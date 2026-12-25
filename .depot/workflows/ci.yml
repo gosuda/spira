@@ -454,6 +454,14 @@ jobs:
             printf '| SQL Server 2022 | %s | %s |\n' "$ms_pass" "$ms_fail"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+          if grep -qE -- '^[[:space:]]*--- FAIL: TestEngine' "$log"; then
+            {
+              printf '\n### Failed engine test excerpts\n\n```text\n'
+              grep -B30 -A8 -E -- '^[[:space:]]*--- FAIL: TestEngine' "$log" | head -240
+              printf '\n```\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           if (( status != 0 )); then
             exit "$status"
           fi
@@ -461,3 +469,12 @@ jobs:
             printf 'ci: missing engine test execution (pg=%s, mysql=%s, mssql=%s)\n' "$pg_pass" "$my_pass" "$ms_pass" >&2
             exit 1
           fi
+
+      - name: Upload engine test log on failure
+        if: failure()
+        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+        with:
+          name: database-engine-test-log
+          path: "${{ runner.temp }}/engines.log"
+          if-no-files-found: warn
+          retention-days: 7
