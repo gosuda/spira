@@ -203,6 +203,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
+            ~/.cache/spira-ci-upstream-gocache
             ~/.local/share/pnpm/store
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
           restore-keys: |
@@ -258,7 +259,8 @@ jobs:
         run: |
           set -euo pipefail
           unset GOCACHEPROG
-          mkdir -p "$HOME/.cache/spira-ci-gocache"
+          mkdir -p "$HOME/.cache/spira-ci-gocache" "$HOME/.cache/spira-ci-upstream-gocache" "$HOME/.local/bin"
+          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$HOME/.local/bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
           GOCACHE="$HOME/.cache/spira-ci-gocache" just gate
           printf '\nPassed `just gate` at Spira `%s` with LoGOs `%s`.\n' \
             "$(git rev-parse HEAD)" "${{ needs.toolchain.outputs.logos_sha }}" >> "$GITHUB_STEP_SUMMARY"
@@ -279,6 +281,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
+            ~/.cache/spira-ci-upstream-gocache
             ~/.local/share/pnpm/store
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
 
@@ -328,6 +331,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
+            ~/.cache/spira-ci-upstream-gocache
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
           restore-keys: |
             spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
@@ -399,6 +403,7 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
+            ~/.cache/spira-ci-upstream-gocache
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
           restore-keys: |
             spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
@@ -433,7 +438,8 @@ jobs:
           set -euo pipefail
           unset GOCACHEPROG
           export GOCACHE="$HOME/.cache/spira-ci-gocache"
-          mkdir -p "$GOCACHE"
+          mkdir -p "$GOCACHE" "$HOME/.cache/spira-ci-upstream-gocache" "$HOME/.local/bin"
+          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$HOME/.local/bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
           log="$RUNNER_TEMP/engines.log"
           : > "$log"
           status=0

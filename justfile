@@ -2,6 +2,7 @@ logos_root := env_var_or_default("LOGOS_ROOT", "/home/alpha/repos-devtool/LoGOs/
 upstream_go := env_var_or_default("UPSTREAM_GO", "/home/linuxbrew/.linuxbrew/bin/go")
 
 export GOROOT := logos_root
+export GOPATH := env_var_or_default("GOPATH", home_directory() / "go")
 export GOCACHE := env_var_or_default("GOCACHE", cache_directory() / "spira" / "go-build")
 export GOTOOLCHAIN := "local"
 export PATH := logos_root / "bin" + ":" + env_var("PATH")
@@ -21,6 +22,11 @@ slop:
     sloplint check --mode threshold --strictness standard --fail-on major --root "{{justfile_directory()}}"
 
 test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v sqlc >/dev/null 2>&1; then
+        GOWORK=off go -C tools mod download
+    fi
     logos test -race -count=1 ./...
 
 [positional-arguments]
@@ -37,7 +43,11 @@ sql config="example/shop/sqlc.yaml":
     if [[ "$config" != /* ]]; then
         config="$PWD/$config"
     fi
-    PATH="$plugin_dir:$PATH" GOWORK=off go -C tools tool sqlc generate -f "$config"
+    if command -v sqlc >/dev/null 2>&1; then
+        PATH="$plugin_dir:$PATH" sqlc generate -f "$config"
+    else
+        PATH="$plugin_dir:$PATH" GOWORK=off go -C tools tool sqlc generate -f "$config"
+    fi
 
 sql-check:
     #!/usr/bin/env bash
@@ -80,7 +90,11 @@ sql-check:
             cp --parents -- "$input" "$scratch"
         done < "$scratch/sql-inputs"
     )
-    GOWORK=off go -C tools tool sqlc vet -f "$scratch/sqlc.yaml"
+    if command -v sqlc >/dev/null 2>&1; then
+        sqlc vet -f "$scratch/sqlc.yaml"
+    else
+        GOWORK=off go -C tools tool sqlc vet -f "$scratch/sqlc.yaml"
+    fi
     just sql "$scratch/sqlc.yaml"
     diff -qr --no-dereference -- "$shop/db/store" "$scratch/db/store"
     unstaged="$(git --no-optional-locks diff --name-only -- '*.sql.lgo')"
@@ -122,6 +136,8 @@ eject out="":
     set -euo pipefail
     oracle_dir="$(mktemp -d "${TMPDIR:-/tmp}/spira-eject-oracle.XXXXXXXX")"
     oracle_dir="$(cd -- "$oracle_dir" && pwd -P)"
+    up_cache="$(mktemp -d "${GOCACHE:-${TMPDIR:-/tmp}}/spira-eject-upcache.XXXXXXXX")"
+    up_cache="$(cd -- "$up_cache" && pwd -P)"
     eject_dir="${1:-${SPIRA_EJECT_DIR:-}}"
     keep_eject=1
     if [[ -z "$eject_dir" ]]; then
@@ -132,7 +148,7 @@ eject out="":
     fi
     eject_dir="$(cd -- "$eject_dir" && pwd -P)"
     cleanup() {
-        rm -rf -- "${oracle_dir:?}"
+        rm -rf -- "${oracle_dir:?}" "${up_cache:?}"
         if (( keep_eject == 0 )); then
             rm -rf -- "${eject_dir:?}"
         fi
@@ -144,13 +160,17 @@ eject out="":
     logos eject -o "$eject_dir"
     (
         cd "$eject_dir"
-        env -u GOROOT -u GOTOOLCHAIN "{{upstream_go}}" build ./...
-        SPIRA_EJECT_ORACLE_OUT="$oracle_dir/ejected.txt" env -u GOROOT -u GOTOOLCHAIN "{{upstream_go}}" test -count=1 -run '^TestEjectDeterministicRouteParity$' ./web
+        env -u GOROOT -u GOTOOLCHAIN GOCACHE="$up_cache" "{{upstream_go}}" build ./...
+        SPIRA_EJECT_ORACLE_OUT="$oracle_dir/ejected.txt" env -u GOROOT -u GOTOOLCHAIN GOCACHE="$up_cache" "{{upstream_go}}" test -count=1 -run '^TestEjectDeterministicRouteParity$' ./web
     )
     diff -u -- "$oracle_dir/native.txt" "$oracle_dir/ejected.txt"
 
 engines:
-    GOPATH="$(logos env GOPATH)" GOWORK=off go -C tools mod download
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v sqlc >/dev/null 2>&1; then
+        GOWORK=off go -C tools mod download
+    fi
     ./scripts/engines.sh logos test -tags engines -count=1 -v -run Engine ./db/... ./orm/... ./ai/session/... ./ai/rag/... ./migrate/... ./cmd/sqlc-gen-spira/... ./cmd/spira/...
 
 stabilization:

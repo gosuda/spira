@@ -64,7 +64,7 @@ func configureSQLcSQLite(ctx context.Context, root string, dir string) error {
 }
 
 func generateSQLcSQLite(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "go", "tool", "sqlc", "generate", "-f", "../sqlc.yaml")
+	cmd := newSQLcCommand(ctx, filepath.Join(dir, "tools"), "generate", "-f", "../sqlc.yaml")
 	cmd.Dir = filepath.Join(dir, "tools")
 	cmd.Env = append(cmd.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return runSQLcSQLiteCommand(cmd)
@@ -78,4 +78,12 @@ func runSQLcSQLiteCommand(cmd *exec.Cmd) error {
 		return fmt.Errorf("%v in %s: %w\n%s", cmd.Args, cmd.Dir, err, out)
 	}
 	return nil
+}
+
+func newSQLcCommand(ctx context.Context, toolsDir string, args ...string) *exec.Cmd {
+	if sqlcBin, err := exec.LookPath("sqlc"); err == nil {
+		return exec.CommandContext(ctx, sqlcBin, args...)
+	}
+	full := append([]string{"-C", toolsDir, "tool", "sqlc"}, args...)
+	return exec.CommandContext(ctx, "go", full...)
 }
