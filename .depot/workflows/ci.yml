@@ -28,11 +28,29 @@ jobs:
     timeout-minutes: 25
     outputs:
       logos_sha: "${{ steps.pin.outputs.logos_sha }}"
+      persistence: "${{ steps.scope.outputs.persistence }}"
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
           ref: "${{ github.event.pull_request.head.sha || github.sha }}"
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify persistence scope
+        id: scope
+        run: |
+          set -euo pipefail
+          run_engines=true
+          case "${{ github.event_name }}" in
+            pull_request)
+              base_sha="${{ github.event.pull_request.base.sha }}"
+              git fetch --no-tags --depth=64 origin "$base_sha" 2>/dev/null || git fetch --no-tags origin "${{ github.base_ref }}"
+              if ! git diff --name-only "$base_sha" HEAD | grep -Eq '^(db/|orm/|migrate/|ai/session/|ai/rag/|cmd/sqlc-gen-spira/|cmd/spira/|example/shop/db/|scripts/engines|go\.mod$|go\.sum$|logos\.toml$|justfile$|\.github/|\.depot/)'; then
+                run_engines=false
+              fi
+              ;;
+          esac
+          printf 'persistence=%s\n' "$run_engines" >> "$GITHUB_OUTPUT"
 
       - name: Read and validate LoGOs revision pin
         id: pin
@@ -334,3 +352,112 @@ jobs:
           wait "$pid_b"
           test -f "$keep_a/go.mod"
           rm -rf -- "$keep_a"
+  engines:
+    name: Database engine matrix (PostgreSQL, MySQL, SQL Server)
+    needs: [toolchain]
+    if: needs.toolchain.outputs.persistence == 'true'
+    runs-on: depot-ubuntu-24.04-4
+    timeout-minutes: 35
+    steps:
+      - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
+        with:
+          ref: "${{ github.event.pull_request.head.sha || github.sha }}"
+          persist-credentials: false
+
+      - uses: "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131" # v7.0.0
+        with:
+          name: logos-toolchain
+          path: "~/logos-cache"
+
+      - name: Unpack toolchain, upstream Go 1.27.5, and just 1.59.0
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logos" "$RUNNER_TEMP/go1.27.5" "$HOME/.local/bin"
+          tar --zstd -xf "$HOME/logos-cache/logos.tar.zst" -C "$RUNNER_TEMP/logos"
+
+          curl -fsSL -o "$RUNNER_TEMP/go1.27.5.tar.gz" "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
+          printf '%s  %s\n' \
+            "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" \
+            "$RUNNER_TEMP/go1.27.5.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/go1.27.5.tar.gz" -C "$RUNNER_TEMP/go1.27.5" --strip-components=1
+          rm -f "$RUNNER_TEMP/go1.27.5.tar.gz"
+
+          tmp_tools="$(mktemp -d)"
+          trap 'rm -rf "$tmp_tools"' EXIT
+          curl -fsSL -o "$tmp_tools/just.tar.gz" \
+            "https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz"
+          printf '%s  %s\n' \
+            "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e" \
+            "$tmp_tools/just.tar.gz" | sha256sum -c -
+          tar -xzf "$tmp_tools/just.tar.gz" -C "$tmp_tools" just
+          install -m 0755 "$tmp_tools/just" "$HOME/.local/bin/just"
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Restore Go module cache
+        uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/spira-ci-gocache
+          key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
+          restore-keys: |
+            spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
+
+      - name: Prepare Docker daemon access
+        run: |
+          set -euo pipefail
+          if ! command -v docker >/dev/null 2>&1; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends docker.io
+          fi
+          if ! sudo -n test -S /var/run/docker.sock || ! sudo -n docker info >/dev/null 2>&1; then
+            sudo -n systemctl start docker 2>/dev/null || sudo -n service docker start 2>/dev/null || (sudo -n dockerd >"$RUNNER_TEMP/dockerd.log" 2>&1 &)
+            for _ in $(seq 1 30); do
+              if sudo -n docker info >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            sudo -n chgrp "$(id -gn)" /var/run/docker.sock
+            sudo -n chmod 0660 /var/run/docker.sock
+          fi
+          docker info >/dev/null
+
+      - name: Run just engines and summarize per-engine results
+        env:
+          LOGOS_ROOT: "${{ runner.temp }}/logos"
+          UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
+        run: |
+          set -euo pipefail
+          unset GOCACHEPROG
+          export GOCACHE="$HOME/.cache/spira-ci-gocache"
+          mkdir -p "$GOCACHE"
+          log="$RUNNER_TEMP/engines.log"
+          : > "$log"
+          status=0
+          just engines 2>&1 | tee "$log" || status=$?
+
+          pg_pass="$(grep -cE -- '--- PASS: TestEngine.*Postgres' "$log" || true)"
+          my_pass="$(grep -cE -- '--- PASS: TestEngine.*MySQL' "$log" || true)"
+          ms_pass="$(grep -cE -- '--- PASS: TestEngine.*MSSQL' "$log" || true)"
+          pg_fail="$(grep -cE -- '--- FAIL: TestEngine.*Postgres' "$log" || true)"
+          my_fail="$(grep -cE -- '--- FAIL: TestEngine.*MySQL' "$log" || true)"
+          ms_fail="$(grep -cE -- '--- FAIL: TestEngine.*MSSQL' "$log" || true)"
+
+          {
+            printf '### Database Engine Matrix Results\n\n'
+            printf '| Engine | Passed Tests | Failed Tests |\n|---|---:|---:|\n'
+            printf '| PostgreSQL 18 (`pgvector`) | %s | %s |\n' "$pg_pass" "$pg_fail"
+            printf '| MySQL 9.7 | %s | %s |\n' "$my_pass" "$my_fail"
+            printf '| SQL Server 2022 | %s | %s |\n' "$ms_pass" "$ms_fail"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+          if (( status != 0 )); then
+            exit "$status"
+          fi
+          if (( pg_pass == 0 || my_pass == 0 || ms_pass == 0 )); then
+            printf 'ci: missing engine test execution (pg=%s, mysql=%s, mssql=%s)\n' "$pg_pass" "$my_pass" "$ms_pass" >&2
+            exit 1
+          fi

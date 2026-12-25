@@ -903,6 +903,9 @@ func probeH3DirectExtendedConnect(ctx context.Context, t *testing.T, pool *x509.
 		return serr
 	}
 	deadline, _ := ctx.Deadline()
+	// The connection owns its control stream for the connection lifetime;
+	// closing that stream is an HTTP/3 critical-stream protocol error.
+	//logos:allow(correctness::unclosed_io_closer)
 	clientCtl := conn.OpenUniStreamSync(ctx)?
 	clientCtl.SetWriteDeadline(deadline)?
 	if _, werr := clientCtl.Write(http3.AppendH3FrameHeaderForTest([]byte{0}, 4, 0)); werr != nil {
@@ -951,6 +954,8 @@ func TestH3RefusesExtendedConnect(t *testing.T) {
 		t.Fatal("cert pool missing")
 		return
 	}
+	tr := http3peer.NewTransport(&tls.Config{RootCAs: pool})
+	t.Cleanup(func() { closeH3Transport(t, tr) })
 	s := startH3Server(t, r, cert, 2*time.Second)
 	if s == nil {
 		t.Fatal("server did not start")
@@ -961,8 +966,6 @@ func TestH3RefusesExtendedConnect(t *testing.T) {
 		t.Fatal("no UDP bound address")
 		return
 	}
-	tr := http3peer.NewTransport(&tls.Config{RootCAs: pool})
-	defer closeH3Transport(t, tr)
 	h3ExtendedConnectClientRefusal(t, tr, "https://"+udpAddr+"/tunnel")
 	pctx, pcancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer pcancel()
