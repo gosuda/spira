@@ -457,7 +457,7 @@ jobs:
           if grep -qE -- '^[[:space:]]*--- FAIL: TestEngine' "$log"; then
             {
               printf '\n### Failed engine test excerpts\n\n```text\n'
-              grep -B30 -A8 -E -- '^[[:space:]]*--- FAIL: TestEngine' "$log" | head -240
+              grep -B30 -A8 -E -- '^[[:space:]]*--- FAIL: TestEngine' "$log" | sed -n '1,240p'
               printf '\n```\n'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
