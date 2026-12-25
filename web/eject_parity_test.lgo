@@ -62,7 +62,7 @@ func TestEjectDeterministicRouteParity(t *testing.T) {
 		return
 	}
 	badBody := badRec.Body.String()
-	for _, want := range []string{`"code":"bad_request"`, `"field":"ID"`, `"field":"Mode"`} {
+	for _, want := range []string{`"code":"web.bind_invalid"`, `"field":"ID"`, `"field":"Mode"`} {
 		if !strings.Contains(badBody, want) {
 			t.Fatalf("failed bind body %q lacks %s", badBody, want)
 			return

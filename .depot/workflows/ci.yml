@@ -7,6 +7,7 @@ name: CI
     branches:
       - main
   pull_request:
+  merge_group:
   workflow_dispatch:
     inputs:
       engines:
@@ -19,12 +20,17 @@ permissions:
   contents: read
 
 concurrency:
-  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}"
+  group: "${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
+
+env:
+  GOENV: "off"
+  GOCACHEPROG: ""
 
 jobs:
   toolchain:
     name: Build pinned LoGOs baseline
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: depot-ubuntu-24.04
     timeout-minutes: 25
     outputs:
@@ -48,7 +54,7 @@ jobs:
                 run_engines=true
               fi
               ;;
-            push)
+            push|merge_group)
               run_engines=true
               ;;
             pull_request)
@@ -77,6 +83,7 @@ jobs:
       - name: Install pinned upstream Go 1.27.5
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           curl -fsSL -o "$RUNNER_TEMP/go1.27.5.tar.gz" "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz"
           printf '%s  %s\n' \
             "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" \
@@ -84,7 +91,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/go1.27.5"
           tar -xzf "$RUNNER_TEMP/go1.27.5.tar.gz" -C "$RUNNER_TEMP/go1.27.5" --strip-components=1
           rm -f "$RUNNER_TEMP/go1.27.5.tar.gz"
-          test "$(env -u GOROOT GOTOOLCHAIN=local "$RUNNER_TEMP/go1.27.5/bin/go" version)" = "go version go1.27.5 linux/amd64"
+          test "$(env -u GOROOT -u GOCACHEPROG GOENV=off GOTOOLCHAIN=local "$RUNNER_TEMP/go1.27.5/bin/go" version)" = "go version go1.27.5 linux/amd64"
 
       - name: Restore cached LoGOs toolchain archive
         id: tc-cache
@@ -97,6 +104,7 @@ jobs:
         if: steps.tc-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           pin="${{ steps.pin.outputs.logos_sha }}"
           logos_dir="$RUNNER_TEMP/logos-src"
           mkdir -p "$logos_dir" "$HOME/logos-cache"
@@ -110,8 +118,8 @@ jobs:
           test "$(git -C "$logos_dir" rev-parse HEAD)" = "$pin"
           (
             cd "$logos_dir/src"
-            unset GOROOT GOTOOLCHAIN CGO_ENABLED
-            GOROOT_BOOTSTRAP="$RUNNER_TEMP/go1.27.5" ./make.bash
+            unset GOROOT GOTOOLCHAIN CGO_ENABLED GOCACHEPROG
+            GOENV=off GOROOT_BOOTSTRAP="$RUNNER_TEMP/go1.27.5" ./make.bash
           )
           test -x "$logos_dir/bin/logos"
           tar --zstd -cf "$HOME/logos-cache/logos.tar.zst" -C "$logos_dir" .
@@ -119,6 +127,7 @@ jobs:
       - name: Verify LoGOs toolchain archive
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           pin="${{ steps.pin.outputs.logos_sha }}"
           verify_dir="$RUNNER_TEMP/logos-verify"
           mkdir -p "$verify_dir"
@@ -194,13 +203,13 @@ jobs:
           install -m 0755 "$tmp_tools/sloplint" "$HOME/.local/bin/sloplint"
 
           if ! command -v rg >/dev/null 2>&1; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ripgrep
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends ripgrep
           fi
 
           corepack enable
           corepack prepare "$(node -p 'require("./frontend/package.json").packageManager')" --activate
-          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Restore build and module caches
         id: spira-cache
@@ -226,6 +235,7 @@ jobs:
       - name: Record exact baseline environment
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           spira_sha="$(git rev-parse HEAD)"
           pin="$(tr -d '[:space:]' < .github/logos-revision)"
           logos_sha="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$RUNNER_TEMP/logos" rev-parse HEAD)"
@@ -233,7 +243,7 @@ jobs:
           grep -qx 'cgo = "forbid"' logos.toml
 
           logos_ver="$("$RUNNER_TEMP/logos/bin/logos" version)"
-          upstream_ver="$(env -u GOROOT GOTOOLCHAIN=local "$RUNNER_TEMP/go1.27.5/bin/go" version)"
+          upstream_ver="$(env -u GOROOT -u GOCACHEPROG GOENV=off GOTOOLCHAIN=local "$RUNNER_TEMP/go1.27.5/bin/go" version)"
           node_ver="$(node --version)"
           pnpm_ver="$(pnpm --version)"
           slop_ver="$(sloplint --version)"
@@ -262,8 +272,9 @@ jobs:
           SPIRA_E2E_DIR: "${{ runner.temp }}/spira-e2e"
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           mkdir -p "$HOME/.cache/spira-ci-gocache"
-          GOCACHE="$HOME/.cache/spira-ci-gocache" PATH="$RUNNER_TEMP/go1.27.5/bin:$PATH" just gate
+          GOCACHE="$HOME/.cache/spira-ci-gocache" just gate
           printf '\nPassed `just gate` at Spira `%s` with LoGOs `%s`.\n' \
             "$(git rev-parse HEAD)" "${{ needs.toolchain.outputs.logos_sha }}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -324,7 +335,7 @@ jobs:
             "$tmp_tools/just.tar.gz" | sha256sum -c -
           tar -xzf "$tmp_tools/just.tar.gz" -C "$tmp_tools" just
           install -m 0755 "$tmp_tools/just" "$HOME/.local/bin/just"
-          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Restore Go module cache
         uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
@@ -342,6 +353,7 @@ jobs:
           UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           export GOCACHE="$HOME/.cache/spira-ci-gocache"
           mkdir -p "$GOCACHE"
           just eject
@@ -395,7 +407,7 @@ jobs:
             "$tmp_tools/just.tar.gz" | sha256sum -c -
           tar -xzf "$tmp_tools/just.tar.gz" -C "$tmp_tools" just
           install -m 0755 "$tmp_tools/just" "$HOME/.local/bin/just"
-          printf '%s\n' "$HOME/.local/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$RUNNER_TEMP/go1.27.5/bin" "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Restore Go module cache
         uses: "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9" # v6.1.0
@@ -407,15 +419,39 @@ jobs:
           restore-keys: |
             spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
 
+      - name: Prepare Docker daemon access
+        run: |
+          set -euo pipefail
+          if ! command -v docker >/dev/null 2>&1; then
+            sudo -n apt-get update
+            sudo -n apt-get install -y --no-install-recommends docker.io
+          fi
+          if ! sudo -n test -S /var/run/docker.sock || ! sudo -n docker info >/dev/null 2>&1; then
+            sudo -n systemctl start docker 2>/dev/null || sudo -n service docker start 2>/dev/null || (sudo -n dockerd >"$RUNNER_TEMP/dockerd.log" 2>&1 &)
+            for _ in $(seq 1 30); do
+              if sudo -n docker info >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+          fi
+          if ! docker info >/dev/null 2>&1; then
+            sudo -n chgrp "$(id -gn)" /var/run/docker.sock
+            sudo -n chmod 0660 /var/run/docker.sock
+          fi
+          docker info >/dev/null
+
       - name: Run just engines and summarize per-engine results
         env:
           LOGOS_ROOT: "${{ runner.temp }}/logos"
           UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
         run: |
           set -euo pipefail
+          unset GOCACHEPROG
           export GOCACHE="$HOME/.cache/spira-ci-gocache"
           mkdir -p "$GOCACHE"
           log="$RUNNER_TEMP/engines.log"
+          : > "$log"
           status=0
           just engines 2>&1 | tee "$log" || status=$?
 

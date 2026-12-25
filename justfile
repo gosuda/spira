@@ -108,6 +108,7 @@ e2e:
         trap 'exit 143' TERM
     else
         mkdir -p -- "$SPIRA_E2E_DIR"
+        SPIRA_E2E_DIR="$(cd -- "$SPIRA_E2E_DIR" && pwd -P)"
     fi
     pnpm --dir frontend install --frozen-lockfile
     pnpm --dir frontend run build --outDir "$SPIRA_E2E_DIR/frontend/dist"
@@ -120,12 +121,16 @@ eject out="":
     #!/usr/bin/env bash
     set -euo pipefail
     oracle_dir="$(mktemp -d "${TMPDIR:-/tmp}/spira-eject-oracle.XXXXXXXX")"
+    oracle_dir="$(cd -- "$oracle_dir" && pwd -P)"
     eject_dir="${1:-${SPIRA_EJECT_DIR:-}}"
     keep_eject=1
     if [[ -z "$eject_dir" ]]; then
         eject_dir="$(mktemp -d "${TMPDIR:-/tmp}/spira-eject.XXXXXXXX")"
         keep_eject=0
+    else
+        mkdir -p -- "$eject_dir"
     fi
+    eject_dir="$(cd -- "$eject_dir" && pwd -P)"
     cleanup() {
         rm -rf -- "${oracle_dir:?}"
         if (( keep_eject == 0 )); then
