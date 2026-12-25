@@ -65,4 +65,5 @@ type embedRequest struct {
 type embedResponse struct {
 	Model      string      `json:"model"`
 	Embeddings [][]float32 `json:"embeddings"`
+	Error      string      `json:"error"`
 }

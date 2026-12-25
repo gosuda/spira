@@ -161,15 +161,14 @@ func (c *Client) Embed(ctx context.Context, texts const []string) ([][]float32, 
 		return nil, ErrInvalidRequest.Wrap(fmt.Errorf("encode request: %w", err))
 	}
 	limit := replyLimit + int64(len(texts))*embedVectorLimit
-	out, err := send[embedResponse](ctx, c, exchange{path: "/embeddings", payload: payload, limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	vectors, verr := out.vectors()
-	if verr != nil {
-		return nil, ErrProviderError.Wrap(verr)
-	}
-	return vectors, nil
+	x := exchange{path: "/embeddings", payload: payload, limit: limit}
+	return sendValidated[[][]float32, embedResponse](ctx, c, x, func(out embedResponse) ([][]float32, error) {
+		vectors, verr := out.vectorsFor(len(texts))
+		if verr != nil {
+			return nil, ErrProviderError.Wrap(verr)
+		}
+		return vectors, nil
+	})
 }
 
 func closeBody(body io.Closer) {
@@ -189,11 +188,19 @@ type exchange struct {
 }
 
 func send[T any](ctx context.Context, c *Client, x exchange) (T, error) {
-	var zero T
-	return resilience.Do[T](ctx, c.Policy, func(actx context.Context) (T, error) {
-		value, err := post[T](actx, c, x)
+	return sendValidated[T, T](ctx, c, x, func(v T) (T, error) { return v, nil })
+}
+
+func sendValidated[Out any, Wire any](ctx context.Context, c *Client, x exchange, check func(Wire) (Out, error)) (Out, error) {
+	var zero Out
+	return resilience.Do[Out](ctx, c.Policy, func(actx context.Context) (Out, error) {
+		value, err := post[Wire](actx, c, x)
 		if err == nil {
-			return value, nil
+			out, verr := check(value)
+			if verr == nil {
+				return out, nil
+			}
+			err = verr
 		}
 		if callerFault(err) || errors.Is(err, ErrProviderTooLarge) || errors.Is(err, ErrInvalidRequest) {
 			return zero, resilience.Ignored(err)
@@ -558,10 +565,7 @@ func streamEnd(ctx context.Context, err error, state *streamState) iter.Seq2[ai.
 	}
 }
 
-func endOfStream(state *streamState) iter.Seq2[ai.Chunk, error] {
-	for chunk, cerr := range state.flushCalls() {
-		yield chunk, cerr
-	}
+func endOfStream(_ *streamState) iter.Seq2[ai.Chunk, error] {
 	yield ai.Chunk{}, ErrProviderStreamCut.Err()
 }
 

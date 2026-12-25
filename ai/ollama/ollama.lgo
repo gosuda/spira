@@ -51,9 +51,6 @@ func (c *Client) Chat(ctx context.Context, req ai.Request) (ai.Reply, error) {
 	if err != nil {
 		return ai.Reply{}, err
 	}
-	if e := out.Error; e != "" {
-		return ai.Reply{}, ErrProviderError.Wrap(&statusDetail{status: http.StatusOK, length: len(e)})
-	}
 	if out.Message.Role != "" {
 		out.HasMessage = true
 	}
@@ -120,6 +117,11 @@ type exchange struct {
 	payload []byte
 	limit   int64
 }
+
+type errorEnvelope struct {
+	Error string `json:"error"`
+}
+
 func send[T any](ctx context.Context, c *Client, x exchange) (T, error) {
 	var zero T
 	return resilience.Do[T](ctx, c.Policy, func(actx context.Context) (T, error) {
@@ -154,6 +156,10 @@ func post[T any](ctx context.Context, c *Client, x exchange) (T, error) {
 	}
 	if err != nil {
 		return zero, ErrProviderError.Wrap(fmt.Errorf("read response: %w", err))
+	}
+	var env errorEnvelope
+	if err := json.Unmarshal(data, &env); err == nil && env.Error != "" {
+		return zero, ErrProviderError.Wrap(&statusDetail{status: http.StatusOK, length: len(env.Error)})
 	}
 	var out T
 	if err := json.Unmarshal(data, &out); err != nil {
@@ -222,6 +228,7 @@ func yieldLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk
 	for chunk, err := range handleLine(text, indexer, done) {
 		yield chunk, err
 		if err != nil {
+			*done = true
 			return
 		}
 	}
