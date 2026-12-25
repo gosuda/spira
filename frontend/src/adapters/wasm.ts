@@ -67,38 +67,62 @@ export function loader(entry: string): () => Promise<{ default: unknown }> {
 }
 
 function isWasmHandle(value: unknown): value is WasmHandle {
+	if (typeof value !== "object" || value === null) {
+		return false;
+	}
+	if (!("go" in value) || !("instance" in value)) {
+		return false;
+	}
+	const go = (value as { go: unknown }).go;
 	return (
-		typeof value === "object" &&
-		value !== null &&
-		"go" in value &&
-		"instance" in value
+		typeof go === "object" &&
+		go !== null &&
+		"run" in go &&
+		typeof (go as { run: unknown }).run === "function"
 	);
 }
 
 let hostSeq = 0;
 
+function allocateHostId(target: HTMLElement): string {
+	if (target.id !== "") {
+		return target.id;
+	}
+	const doc = target.ownerDocument;
+	do {
+		hostSeq += 1;
+	} while (doc.getElementById(`spira-wasm-${hostSeq}`) !== null);
+	target.id = `spira-wasm-${hostSeq}`;
+	return target.id;
+}
+
 export function mount(
 	target: HTMLElement,
 	component: unknown,
 	props: Record<string, unknown>,
+	rawProps?: string,
+	onError?: (error: unknown) => void,
 ): undefined {
 	if (!isWasmHandle(component)) {
 		throw new Error(
 			"spira-island: wasm island module is not a loaded instance",
 		);
 	}
-	if (target.id === "") {
-		hostSeq += 1;
-		target.id = `spira-wasm-${hostSeq}`;
-	}
+	const hostId = allocateHostId(target);
 	Reflect.set(globalThis, "__spiraIsland", {
-		hostId: target.id,
-		props: JSON.stringify(props),
+		hostId,
+		props: rawProps ?? JSON.stringify(props),
 	});
 	for (const child of Array.from(target.childNodes)) {
 		child.remove();
 	}
-	void component.go.run(component.instance);
+	Promise.resolve(component.go.run(component.instance)).catch(
+		(error: unknown) => {
+			if (onError !== undefined) {
+				onError(error);
+			}
+		},
+	);
 	// The Go program runs until the page goes away and go.run() cannot be
 	// cancelled, so a removed wasm island has no per-island resource to release.
 	return undefined;

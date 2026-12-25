@@ -11,6 +11,8 @@ export type IslandMount = (
 	target: HTMLElement,
 	component: unknown,
 	props: Record<string, unknown>,
+	rawProps?: string,
+	onError?: (error: unknown) => void,
 ) => IslandCleanup | undefined;
 
 export function tableFromGlob(modules: Record<string, unknown>): IslandTable {
@@ -42,8 +44,8 @@ const adapters: Adapter[] = [
 	},
 	{
 		ext: ".wasm",
-		mount: (target, component, props) =>
-			wasmAdapter.mount(target, component, props),
+		mount: (target, component, props, rawProps, onError) =>
+			wasmAdapter.mount(target, component, props, rawProps, onError),
 	},
 ];
 
@@ -59,9 +61,6 @@ function adapterFor(entry: string): Adapter {
 }
 
 function parseProps(raw: string): Record<string, unknown> | null {
-	if (raw === "") {
-		return {};
-	}
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
@@ -163,12 +162,13 @@ export class SpiraIslandElement extends HTMLElement {
 			return;
 		}
 		const entry = this.getAttribute("entry") ?? "";
-		const props = parseProps(this.getAttribute("props") ?? "");
+		const rawProps = this.getAttribute("props") ?? "{}";
+		const props = parseProps(rawProps);
 		if (props === null) {
 			console.error(`spira-island: invalid props for entry "${entry}"`);
 			return;
 		}
-		void this.load(entry, props, this.loadToken);
+		void this.load(entry, props, rawProps, this.loadToken);
 	}
 
 	private reject(message: string): void {
@@ -179,6 +179,7 @@ export class SpiraIslandElement extends HTMLElement {
 	private async load(
 		entry: string,
 		props: Record<string, unknown>,
+		rawProps: string,
 		token: number,
 	): Promise<void> {
 		const loader = islandTable.get(entry);
@@ -192,13 +193,35 @@ export class SpiraIslandElement extends HTMLElement {
 				return;
 			}
 			const adapter = adapterFor(entry);
-			for (const child of Array.from(this.childNodes)) {
-				child.remove();
+			const fallback = Array.from(this.childNodes);
+			const isWasm = entry.endsWith(".wasm");
+			if (!isWasm) {
+				for (const child of fallback) {
+					child.remove();
+				}
 			}
-			const cleanup = adapter.mount(this, module.default, props);
+			const onError = (error: unknown): void => {
+				if (token !== this.loadToken) {
+					return;
+				}
+				console.error(`spira-island: failed to mount island "${entry}"`, error);
+				if (this.isConnected && this.childNodes.length === 0) {
+					this.append(...fallback);
+				}
+			};
+			const cleanup = adapter.mount(
+				this,
+				module.default,
+				props,
+				rawProps,
+				onError,
+			);
 			this.mounted = true;
 			if (typeof cleanup === "function") {
 				this.cleanup = cleanup;
+			}
+			if (!this.isConnected) {
+				this.scheduleDispose();
 			}
 		} catch (error) {
 			console.error(`spira-island: failed to mount island "${entry}"`, error);

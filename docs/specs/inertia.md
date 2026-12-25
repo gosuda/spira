@@ -274,3 +274,7 @@ Use `inertia.Once` and `inertia.Scroll` directly. Applications do not import `pr
 - More than one message per field or more than one stored error bag.
 - Multipart uploads. `web.Bind` does not read multipart forms.
 - CSRF tokens. Use `auth.CrossOrigin` for unsafe requests.
+
+## Stabilization contracts (#79)
+
+- `HEAD` requests are exempt alongside prefetch: they neither consume nor expire pending Inertia carry, flash, or validation cookies, preserving them for the next body-bearing `GET`.

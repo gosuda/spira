@@ -1,0 +1,40 @@
+package ai_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/ai"
+)
+
+type tagList []string
+
+type chunkToolIn struct {
+	Chunks [][]byte `json:"chunks"`
+	Tags   tagList  `json:"tags"`
+}
+
+func TestToolOfByteSlicesAndNamedStringSlice(t *testing.T) {
+	var got chunkToolIn
+	tool := ai.ToolOf("chunks", "decode chunks", func(_ context.Context, in chunkToolIn) (string, error) {
+		got = in
+		return "ok", nil
+	})
+	if !strings.Contains(tool.Schema, `"chunks"`) || !strings.Contains(tool.Schema, `"tags"`) {
+		t.Fatalf("schema = %s, want chunks and tags", tool.Schema)
+	}
+	res, err := tool.Call(context.Background(), `{"chunks":["abc","YQ=="],"tags":["one","two"]}`)
+	if err != nil {
+		t.Fatalf("tool.Call failed: %v", err)
+	}
+	if res != "ok" {
+		t.Fatalf("res = %q, want ok", res)
+	}
+	if len(got.Chunks) != 2 || string(got.Chunks[0]) != "abc" || string(got.Chunks[1]) != "YQ==" {
+		t.Fatalf("got.Chunks = %q, want [abc YQ==]", got.Chunks)
+	}
+	if len(got.Tags) != 2 || got.Tags[0] != "one" || got.Tags[1] != "two" {
+		t.Fatalf("got.Tags = %v, want [one two]", got.Tags)
+	}
+}

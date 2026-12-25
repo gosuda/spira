@@ -574,6 +574,13 @@ func toolFillSliceB(dst any, v jsontext.Value) (bool, error) {
 		return true, RecodeToolValue(p, v)
 	case *[]float64:
 		return true, RecodeToolValue(p, v)
+	case *[][]byte:
+		out, err := toolByteStringList(v)
+		if err != nil {
+			return true, err
+		}
+		*p = out
+		return true, nil
 	case *[]time.Time:
 		return true, RecodeToolValue(p, v)
 	case *[]time.Duration:
@@ -585,6 +592,22 @@ func toolFillSliceB(dst any, v jsontext.Value) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+func toolByteStringList(v jsontext.Value) ([][]byte, error) {
+	var arr []jsontext.Value
+	if err := json.Unmarshal([]byte(v), &arr); err != nil {
+		return nil, fmt.Errorf("want an array")
+	}
+	out := make([][]byte, 0, len(arr))
+	for _, item := range arr {
+		s, err := toolJSONString(item)
+		if err != nil {
+			return nil, fmt.Errorf("want a string")
+		}
+		out = append(out, []byte(s))
+	}
+	return out, nil
 }
 func toolDurationList(v jsontext.Value) ([]time.Duration, error) {
 	var arr []jsontext.Value
