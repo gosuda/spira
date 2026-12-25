@@ -150,6 +150,7 @@ eject out="":
     diff -u -- "$oracle_dir/native.txt" "$oracle_dir/ejected.txt"
 
 engines:
+    GOPATH="$(logos env GOPATH)" GOWORK=off go -C tools mod download
     ./scripts/engines.sh logos test -tags engines -count=1 -v -run Engine ./db/... ./orm/... ./ai/session/... ./ai/rag/... ./migrate/... ./cmd/sqlc-gen-spira/... ./cmd/spira/...
 
 stabilization:
