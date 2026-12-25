@@ -426,6 +426,9 @@ func ReadBody(req *http.Request, max int64) ([]byte, error) {
 
 func BindJSONField(dst any, spec BindSpec, body []byte, errs *validate.Errors) {
 	if len(body) == 0 {
+		if BindAbsentOption(dst) {
+			return
+		}
 		spec.Rejected.Add(spec.Field, "body", "empty body")
 		errs.Require(false, spec.Field, "body", $"web: bind {spec.Field} needs a JSON body")
 		return

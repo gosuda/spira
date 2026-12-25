@@ -13,6 +13,7 @@
 {"name":"island-props-malformed","request":{"kind":"island-props","props":"{\"count\":"},"response":{"accepted":false},"reject":true}
 {"name":"island-props-array","request":{"kind":"island-props","props":"[1]"},"response":{"accepted":false},"reject":true}
 {"name":"island-props-string","request":{"kind":"island-props","props":"\"count\""},"response":{"accepted":false},"reject":true}
+{"name":"island-props-empty","request":{"kind":"island-props","props":""},"response":{"accepted":false},"reject":true}
 {"name":"sse-event-name-plain","request":{"kind":"sse-event-name","name":"price-change"},"response":{"valid":true},"reject":false}
 {"name":"sse-event-name-newline","request":{"kind":"sse-event-name","name":"price\nchange"},"response":{"valid":false},"reject":true}
 {"name":"sse-event-name-carriage-return","request":{"kind":"sse-event-name","name":"price\rchange"},"response":{"valid":false},"reject":true}

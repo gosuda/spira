@@ -418,6 +418,7 @@ var requiredCorpusCases = []string{
 	"island-props-malformed",
 	"island-props-array",
 	"island-props-string",
+	"island-props-empty",
 }
 
 func ownedCorpusKind(kind string) bool {

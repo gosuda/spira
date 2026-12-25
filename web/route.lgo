@@ -71,11 +71,15 @@ func RouteSchema[In any]() schema.Schema {
 				present = true
 			}
 		}
-		if !present && key != "" {
+		if !present && (key != "" || source == "body") {
 			var field f.Type
 			found, ok := schema.FieldOf[f.Type](any(&field))
 			if ok {
-				obj.Fields = append(obj.Fields, schema.Field{Name: f.Name, Wire: key, Source: source, Schema: &schema.Node{Value: found}})
+				wire := key
+				if wire == "" {
+					wire = f.Name
+				}
+				obj.Fields = append(obj.Fields, schema.Field{Name: f.Name, Wire: wire, Source: source, Schema: &schema.Node{Value: found}})
 			}
 		}
 	}

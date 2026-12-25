@@ -39,8 +39,13 @@ func schemaOf(s schema.Schema) Schema {
 
 func objectSchema(o schema.Object) Schema {
 	out := Schema{Type: "object"}
+	seen := map[string]string{}
 	for _, f := range o.Fields {
 		if f.Wire != "" {
+			if prev, dup := seen[f.Wire]; dup {
+				panic("openapi: duplicate json property " + f.Wire + " on fields " + prev + " and " + f.Name)
+			}
+			seen[f.Wire] = f.Name
 			addProperty(&out, f)
 		}
 	}

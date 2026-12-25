@@ -52,7 +52,7 @@ func AddFlash[T any](ex *web.Context, key string, value T) error {
 }
 
 func (s *requestState) load(ex *web.Context) {
-	if s.loaded || s.visit.Prefetch {
+	if s.loaded || s.visit.Prefetch || isHead(ex) {
 		return
 	}
 	s.loaded = true
@@ -77,8 +77,12 @@ func (s *requestState) load(ex *web.Context) {
 	s.pending.flags |= old.flags
 }
 
+func isHead(ex *web.Context) bool {
+	return ex.Request != nil && ex.Request.Method == http.MethodHead
+}
+
 func (s *requestState) finish(ex *web.Context) error {
-	if s.visit.Prefetch {
+	if s.visit.Prefetch || isHead(ex) {
 		return nil
 	}
 	c := http.Cookie{Name: cookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1}

@@ -49,15 +49,26 @@ const (
 )
 
 func Of[T any]() Schema {
+	var zero T
+	if found, ok := LeafOf(any(&zero)); ok {
+		return found
+	}
 	const if comptime.IsStruct[T]() {
 		return ObjectOf[T]()
 	} else {
-		var zero T
-		found, ok := LeafOf(any(&zero))
-		if !ok {
-			panic(fmt.Sprintf("schema: %T: unsupported type", zero))
+		const switch T {
+		case ~string:
+			return String{}
+		case ~[]string:
+			return leafNode(String{})
+		case ~bool:
+			return Boolean{}
+		case ~int, ~int8, ~int16, ~int32, ~int64, ~uint, ~uint8, ~uint16, ~uint32, ~uint64:
+			return Integer{}
+		case ~float32, ~float64:
+			return Number{}
 		}
-		return found
+		panic(fmt.Sprintf("schema: %T: unsupported type", zero))
 	}
 }
 
@@ -79,7 +90,18 @@ func ObjectOf[T any]() Schema {
 	if unsupported != "" {
 		panic(fmt.Sprintf("schema: %T.%s: unsupported type", val, unsupported))
 	}
+	checkDuplicateFields(val, object.Fields)
 	return object
+}
+
+func checkDuplicateFields(val any, fields []Field) {
+	seen := map[string]string{}
+	for _, f := range fields {
+		if prev, dup := seen[f.Wire]; dup {
+			panic(fmt.Sprintf("schema: %T: duplicate json property %q on fields %s and %s", val, f.Wire, prev, f.Name))
+		}
+		seen[f.Wire] = f.Name
+	}
 }
 
 func FieldOf[F any](ptr any) (Schema, bool) {
@@ -97,6 +119,8 @@ func NamedOf[F any]() (Schema, bool) {
 	const switch F {
 	case ~string:
 		return String{}, true
+	case ~[]string:
+		return leafNode(String{}), true
 	case ~bool:
 		return Boolean{}, true
 	}
@@ -325,6 +349,8 @@ func leafSliceB(ptr any) (Schema, bool) {
 		return leafNode(Number{}), true
 	case *[]float64:
 		return leafNode(Number{}), true
+	case *[][]byte:
+		return leafNode(String{}), true
 	case *[]time.Time:
 		return leafNode(String{Format: FormatDateTime}), true
 	case *[]time.Duration:
