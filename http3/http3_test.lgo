@@ -28,7 +28,9 @@ import (
 	"github.com/gosuda/spira/internal/http3peer"
 	"github.com/gosuda/spira/view"
 	"github.com/gosuda/spira/web"
+	"github.com/quic-go/qpack"
 	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/quicvarint"
 	"logos/sync"
 )
 
@@ -868,31 +870,72 @@ func TestFaultPublicHidesSecrets(t *testing.T) {
 	raw := faulttest.PublicJSON(t, err)
 	faulttest.RefuseLeak(t, raw, "sk-secret-abc123", "evil.example", "<script>", "'; DROP TABLE x; --", "127.0.0.1")
 }
-func h3ExtendedConnect(t *testing.T, tr http.RoundTripper, url string) int {
+
+func h3ExtendedConnectClientRefusal(t *testing.T, tr http.RoundTripper, url string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, rerr := http.NewRequestWithContext(ctx, http.MethodConnect, url, nil)
 	if rerr != nil {
 		t.Fatalf("build request: %v", rerr)
-		return 0
+		return
 	}
 	req.Proto = "websocket"
 	resp, err := tr.RoundTrip(req)
-	if err != nil {
-		t.Fatalf("extended CONNECT: %v", err)
-		return 0
-	}
-	defer func() {
+	if err == nil {
 		if cerr := resp.Body.Close(); cerr != nil {
-			return
+			t.Errorf("close unexpected response: %v", cerr)
 		}
-	}()
-	if _, derr := io.ReadAll(resp.Body); derr != nil {
-		t.Fatalf("read body: %v", derr)
-		return 0
+		t.Fatal("compliant client sent extended CONNECT without server SETTINGS opt-in")
+		return
 	}
-	return resp.StatusCode
+	if !strings.Contains(err.Error(), "didn't enable Extended CONNECT") {
+		t.Fatalf("extended CONNECT error = %v, want server SETTINGS refusal", err)
+	}
+}
+
+func probeH3DirectExtendedConnect(ctx context.Context, t *testing.T, pool *x509.CertPool, udpAddr string) error {
+	clientTLS := &tls.Config{RootCAs: pool, ServerName: "example.com", NextProtos: []string{"h3"}}
+	conn := quic.DialAddr(ctx, udpAddr, clientTLS, &quic.Config{})?
+	t.Cleanup(func() { closeH3RequestTestConn(t, conn) })
+	control := h3ControlStream(ctx, conn)?
+	if _, serr := readH3Settings(control); serr != nil {
+		return serr
+	}
+	deadline, _ := ctx.Deadline()
+	clientCtl := conn.OpenUniStreamSync(ctx)?
+	clientCtl.SetWriteDeadline(deadline)?
+	if _, werr := clientCtl.Write(http3.AppendH3FrameHeaderForTest([]byte{0}, 4, 0)); werr != nil {
+		return werr
+	}
+	stream := conn.OpenStreamSync(ctx)?
+	stream.SetDeadline(deadline)?
+	headers := h3StreamTestHeaders(t, []qpack.HeaderField{
+		{Name: ":method", Value: "CONNECT"},
+		{Name: ":protocol", Value: "websocket"},
+		{Name: ":scheme", Value: "https"},
+		{Name: ":authority", Value: udpAddr},
+		{Name: ":path", Value: "/tunnel"},
+	})
+	if _, herr := stream.Write(headers); herr != nil {
+		return herr
+	}
+	stream.Close()?
+	reader := quicvarint.NewReader(stream)
+	kind, length := http3.ReadH3FrameHeaderForTest(reader)?
+	if kind != 1 || length > 1024 {
+		return fmt.Errorf("extended CONNECT response frame = (%d, %d), want HEADERS", kind, length)
+	}
+	payload := make([]byte, length)
+	if _, rerr := io.ReadFull(reader, payload); rerr != nil {
+		return rerr
+	}
+	next := qpack.NewDecoder().Decode(payload)
+	status := next()?
+	if status.Name != ":status" || status.Value != "501" {
+		return fmt.Errorf("extended CONNECT status = %+v, want :status 501", status)
+	}
+	return nil
 }
 
 func TestH3RefusesExtendedConnect(t *testing.T) {
@@ -920,8 +963,11 @@ func TestH3RefusesExtendedConnect(t *testing.T) {
 	}
 	tr := http3peer.NewTransport(&tls.Config{RootCAs: pool})
 	defer closeH3Transport(t, tr)
-	if status := h3ExtendedConnect(t, tr, "https://"+udpAddr+"/tunnel"); status != http.StatusNotImplemented {
-		t.Fatalf("extended CONNECT status %d want 501", status)
+	h3ExtendedConnectClientRefusal(t, tr, "https://"+udpAddr+"/tunnel")
+	pctx, pcancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer pcancel()
+	if perr := probeH3DirectExtendedConnect(pctx, t, pool, udpAddr); perr != nil {
+		t.Fatalf("direct extended CONNECT: %v", perr)
 		return
 	}
 	hit := false
