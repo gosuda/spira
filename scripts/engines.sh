@@ -17,6 +17,10 @@ if (( $# == 0 )); then
 	exit 2
 fi
 
+if [[ -n "${SPIRA_TEST_POSTGRES_DSN:-}" && -n "${SPIRA_TEST_MYSQL_DSN:-}" && -n "${SPIRA_TEST_MSSQL_DSN:-}" ]]; then
+	exec "$@"
+fi
+
 readonly PG_NAME="spira-engines-postgres-$$"
 readonly MY_NAME="spira-engines-mysql-$$"
 readonly MS_NAME="spira-engines-mssql-$$"
