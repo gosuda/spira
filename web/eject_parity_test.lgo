@@ -1,0 +1,95 @@
+package web_test
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/web"
+)
+
+type EjectParityIn struct {
+	ID   int64  `path:"id"`
+	Mode string `query:"mode"`
+}
+
+type EjectParityOut struct {
+	ID   int64  `json:"id"`
+	Mode string `json:"mode"`
+}
+
+func TestEjectDeterministicRouteParity(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "GET", "/parity/{id}", func(ctx *web.Context, in EjectParityIn) (web.Reply, error) {
+		ctx.ResponseHeader().Set("Cache-Control", "no-store")
+		return web.Data{
+			Status: http.StatusOK,
+			Value:  EjectParityOut{ID: in.ID, Mode: in.Mode},
+		}, nil
+	})
+
+	var transcript strings.Builder
+
+	okRec := recordParityCall(r, "/parity/42?mode=strict", &transcript)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid parity status = %d, want 200", okRec.Code)
+		return
+	}
+	if got := okRec.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("valid parity Content-Type = %q, want application/json", got)
+		return
+	}
+	if got := okRec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("valid parity Cache-Control = %q, want no-store", got)
+		return
+	}
+	if got := strings.TrimSpace(okRec.Body.String()); got != `{"id":42,"mode":"strict"}` {
+		t.Fatalf("valid parity body = %q, want exact JSON", got)
+		return
+	}
+
+	badRec := recordParityCall(r, "/parity/not-an-int", &transcript)
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("failed bind status = %d, want 400", badRec.Code)
+		return
+	}
+	if got := badRec.Header().Get("Content-Type"); got != "application/problem+json" {
+		t.Fatalf("failed bind Content-Type = %q, want application/problem+json", got)
+		return
+	}
+	badBody := badRec.Body.String()
+	for _, want := range []string{`"code":"bad_request"`, `"field":"ID"`, `"field":"Mode"`} {
+		if !strings.Contains(badBody, want) {
+			t.Fatalf("failed bind body %q lacks %s", badBody, want)
+			return
+		}
+	}
+
+	if out := os.Getenv("SPIRA_EJECT_ORACLE_OUT"); out != "" {
+		if err := os.WriteFile(out, []byte(transcript.String()), 0o600); err != nil {
+			t.Fatalf("write parity transcript: %v", err)
+		}
+	}
+}
+
+func recordParityCall(r *web.Router, target string, transcript *strings.Builder) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+
+	fmt.Fprintf(transcript, "=== GET %s ===\nstatus: %d\n", target, rec.Code)
+	keys := make([]string, 0, len(rec.Header()))
+	for k := range rec.Header() {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		fmt.Fprintf(transcript, "header %s: %s\n", k, strings.Join(rec.Header().Values(k), ", "))
+	}
+	fmt.Fprintf(transcript, "body: %s\n", strings.TrimSpace(rec.Body.String()))
+	return rec
+}

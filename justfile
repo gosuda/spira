@@ -101,20 +101,48 @@ e2e:
     #!/usr/bin/env bash
     set -euo pipefail
     export SPIRA_E2E_DIR PLAYWRIGHT_BROWSERS_PATH=0
-    SPIRA_E2E_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spira-e2e.XXXXXXXX")"
-    trap 'rm -rf -- "${SPIRA_E2E_DIR:?}"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    if [[ -z "${SPIRA_E2E_DIR:-}" ]]; then
+        SPIRA_E2E_DIR="$(mktemp -d "${TMPDIR:-/tmp}/spira-e2e.XXXXXXXX")"
+        trap 'rm -rf -- "${SPIRA_E2E_DIR:?}"' EXIT
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+    else
+        mkdir -p -- "$SPIRA_E2E_DIR"
+    fi
     pnpm --dir frontend install --frozen-lockfile
     pnpm --dir frontend run build --outDir "$SPIRA_E2E_DIR/frontend/dist"
     logos build -o "$SPIRA_E2E_DIR/shop" ./example/shop
     pnpm --dir frontend exec playwright install --only-shell chromium
     pnpm --dir frontend exec playwright test
 
-eject:
-    rm -rf /tmp/spira-eject
-    logos eject -o /tmp/spira-eject
-    cd /tmp/spira-eject && env -u GOROOT -u GOTOOLCHAIN {{upstream_go}} build ./...
+[positional-arguments]
+eject out="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    oracle_dir="$(mktemp -d "${TMPDIR:-/tmp}/spira-eject-oracle.XXXXXXXX")"
+    eject_dir="${1:-${SPIRA_EJECT_DIR:-}}"
+    keep_eject=1
+    if [[ -z "$eject_dir" ]]; then
+        eject_dir="$(mktemp -d "${TMPDIR:-/tmp}/spira-eject.XXXXXXXX")"
+        keep_eject=0
+    fi
+    cleanup() {
+        rm -rf -- "${oracle_dir:?}"
+        if (( keep_eject == 0 )); then
+            rm -rf -- "${eject_dir:?}"
+        fi
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    SPIRA_EJECT_ORACLE_OUT="$oracle_dir/native.txt" logos test -count=1 -run '^TestEjectDeterministicRouteParity$' ./web
+    logos eject -o "$eject_dir"
+    (
+        cd "$eject_dir"
+        env -u GOROOT -u GOTOOLCHAIN "{{upstream_go}}" build ./...
+        SPIRA_EJECT_ORACLE_OUT="$oracle_dir/ejected.txt" env -u GOROOT -u GOTOOLCHAIN "{{upstream_go}}" test -count=1 -run '^TestEjectDeterministicRouteParity$' ./web
+    )
+    diff -u -- "$oracle_dir/native.txt" "$oracle_dir/ejected.txt"
 
 engines:
     ./scripts/engines.sh logos test -tags engines -count=1 -v -run Engine ./db/... ./orm/... ./ai/session/... ./ai/rag/... ./migrate/... ./cmd/sqlc-gen-spira/... ./cmd/spira/...

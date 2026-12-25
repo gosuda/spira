@@ -115,9 +115,9 @@ Vary: HX-Request, HX-Boosted, HX-History-Restore-Request
 
 ## Installation
 
-The system `go` cannot build this module. You need a LoGOs toolchain built from source; the `loGos` repository's default branch is `release-branch.go1.27`, built with the fixes that [AGENTS.md](AGENTS.md) lists under "Toolchain environment". A plain default-branch build misses them.
+The system `go` cannot build this module. You need a LoGOs toolchain built from source; the `loGos` repository's default branch is `release-branch.go1.27`, and `.github/logos-revision` records the exact baseline revision verified in CI (also see [AGENTS.md](AGENTS.md) under "Toolchain environment").
 
-1. Clone and build LoGOs. Go 1.27.4 is known to work as the bootstrap compiler.
+1. Clone and build LoGOs at the pinned revision (or a descendant on `release-branch.go1.27`). Go 1.27.5 is used as the CI bootstrap compiler.
 
    ```sh
    git clone https://github.com/gosuda/loGos.git
@@ -136,7 +136,7 @@ The system `go` cannot build this module. You need a LoGOs toolchain built from 
    export LOGOS_ROOT="$PWD"
    ```
 
-3. Check the install. The output starts with `logos version go1.27.4`, but the version line alone does not prove the listed fixes are present; confirm them in your LoGOs checkout.
+3. Check the install. The output starts with `logos version go1.27`, and `just toolchain` in a spira checkout verifies that `LOGOS_ROOT` includes `.github/logos-revision`.
 
    ```sh
    logos version
@@ -217,12 +217,16 @@ The full map from Spring concepts to spira packages, including what spira does n
 The module builds with `logos`, not `go`. The `justfile` sets the toolchain environment; `LOGOS_ROOT` overrides the toolchain path.
 
 ```sh
-just build    # logos build ./...
-just lint     # logos lint ./...
-just test     # logos test -race -count=1 ./...
-just web      # wasm fixture, pnpm install, biome + tsc + vitest, vite build
-just gate     # sql-check build lint test web slop
-just eject    # logos eject to /tmp/spira-eject, then upstream go build
+just toolchain # verify LOGOS_ROOT includes .github/logos-revision
+just sql-check # refuse raw db calls outside data packages and verify sqlc store
+just build     # logos build ./...
+just lint      # logos lint ./...
+just test      # logos test -race -count=1 ./...
+just web       # wasm fixture, pnpm install, biome + tsc + vitest, vite build
+just e2e       # isolated shop + frontend build, playwright chromium checks
+just slop      # sloplint check at the standard profile (--fail-on major)
+just gate      # toolchain sql-check build lint test web e2e slop
+just eject     # isolated logos eject (or `just eject <dir>`), upstream go build + route parity
 ```
 
 `just stabilization` runs the pending [#84](https://github.com/gosuda/spira/issues/84) acceptance probes with the `stabilization` build tag and Vitest mode. Expect failures until the corresponding repairs land. Move each probe into the default suite with its repair.
