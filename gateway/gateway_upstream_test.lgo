@@ -957,7 +957,10 @@ func TestOnTimeHeadersSurviveTimerReleasedDuringFetchPause(t *testing.T) {
 		case entered <- struct{}{}:
 		default:
 		}
-		<-release
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
 	})
 	t.Cleanup(func() { guardClose(release) })
 	fetched := make(chan fetchResult, 1)
