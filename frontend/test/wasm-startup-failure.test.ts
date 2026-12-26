@@ -1,4 +1,5 @@
 import { mount } from "../src/adapters/wasm";
+import { defineIslands } from "../src/island";
 
 type Run = () => Promise<void>;
 
@@ -36,6 +37,31 @@ test("restores the fallback and logs once when startup rejects", async () => {
 		"example/shop/stock/islands/ticker/ticker.wasm",
 	);
 	expect(el.querySelector("span")).not.toBeNull();
+	errors.mockRestore();
+});
+
+test("restores the fallback when startup rejects through the custom element", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const entry = "example/shop/stock/islands/ticker/rejecting.wasm";
+	const start = Promise.withResolvers<void>();
+	defineIslands({
+		[entry]: () => Promise.resolve({ default: handle(() => start.promise) }),
+	});
+	const el = document.createElement("spira-island");
+	el.setAttribute("entry", entry);
+	el.setAttribute("props", "{}");
+	el.setAttribute("when", "load");
+	el.innerHTML = "<span>fallback</span>";
+	document.body.append(el);
+
+	await vi.waitFor(() => {
+		expect(el.querySelector("span")).toBeNull();
+	});
+	start.reject(new Error("boom"));
+	await vi.waitFor(() => {
+		expect(errors).toHaveBeenCalledTimes(1);
+	});
+	expect(el.querySelector("span")?.textContent).toBe("fallback");
 	errors.mockRestore();
 });
 

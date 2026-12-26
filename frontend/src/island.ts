@@ -164,7 +164,7 @@ export class SpiraIslandElement extends HTMLElement {
 			return;
 		}
 		const entry = this.getAttribute("entry") ?? "";
-		const rawProps = this.getAttribute("props") ?? "";
+		const rawProps = this.getAttribute("props") ?? "{}";
 		const props = parseProps(rawProps);
 		if (props === null) {
 			console.error(`spira-island: invalid props for entry "${entry}"`);
@@ -195,8 +195,11 @@ export class SpiraIslandElement extends HTMLElement {
 				return;
 			}
 			const adapter = adapterFor(entry);
-			for (const child of Array.from(this.childNodes)) {
-				child.remove();
+			const isWasm = entry.endsWith(".wasm");
+			if (!isWasm) {
+				for (const child of Array.from(this.childNodes)) {
+					child.remove();
+				}
 			}
 			const cleanup = adapter.mount(this, module.default, props, raw);
 			this.mounted = true;
