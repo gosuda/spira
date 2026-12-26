@@ -1,5 +1,6 @@
 export function installSlotMover(root: ParentNode = document): void {
-	const move = (): void => {
+	const pass = (): boolean => {
+		let installed = false;
 		for (const template of Array.from(
 			root.querySelectorAll<HTMLTemplateElement>("template[data-spira-slot]"),
 		)) {
@@ -17,7 +18,17 @@ export function installSlotMover(root: ParentNode = document): void {
 				child.remove();
 			}
 			slot.append(...Array.from(template.content.childNodes));
+			installed = true;
 			template.remove();
+		}
+		return installed;
+	};
+
+	const move = (): void => {
+		for (let iteration = 0; iteration < 32; iteration++) {
+			if (!pass()) {
+				break;
+			}
 		}
 	};
 
