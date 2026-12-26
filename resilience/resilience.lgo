@@ -50,12 +50,14 @@ func Do[T any](ctx context.Context, p Policy, call func(ctx context.Context) (T,
 		if err := pause(ctx, p.Retry, i); err != nil {
 			return zero, errors.Join(last, err)
 		}
-		if p.BeforeAttempt != nil {
-			if err := p.BeforeAttempt(ctx); err != nil {
-				return zero, errors.Join(last, err)
-			}
+		tk, admitErr := admit(p)
+		if admitErr != nil {
+			return zero, halted(ctx, errors.Join(last, admitErr))
 		}
-		value, err := attempt(ctx, p, call)
+		if err := beforeAttempt(ctx, p, tk); err != nil {
+			return zero, errors.Join(last, err)
+		}
+		value, err := attempt(ctx, p, tk, call)
 		if err == nil {
 			return value, nil
 		}
@@ -70,17 +72,39 @@ func Do[T any](ctx context.Context, p Policy, call func(ctx context.Context) (T,
 	return zero, last
 }
 
-func attempt[T any](ctx context.Context, p Policy, call func(ctx context.Context) (T, error)) (T, error) {
+func admit(p Policy) (ticket, error?) {
+	var zero ticket
+	b := p.Breaker
+	if b == nil {
+		return zero, nil
+	}
+	tk, ok := b.admit()
+	if !ok {
+		return zero, ErrCircuitOpen.Err()
+	}
+	return tk, nil
+}
+
+func release(p Policy, tk ticket) {
+	if b := p.Breaker; b != nil {
+		b.release(tk)
+	}
+}
+
+func beforeAttempt(ctx context.Context, p Policy, tk ticket) error {
+	if p.BeforeAttempt == nil {
+		return nil
+	}
+	if err := p.BeforeAttempt(ctx); err != nil {
+		release(p, tk)
+		return err
+	}
+	return nil
+}
+
+func attempt[T any](ctx context.Context, p Policy, tk ticket, call func(ctx context.Context) (T, error)) (T, error) {
 	var zero T
 	breaker := p.Breaker
-	var tk ticket
-	if breaker != nil {
-		var ok bool
-		tk, ok = breaker.admit()
-		if !ok {
-			return zero, ErrCircuitOpen.Err()
-		}
-	}
 	bounded, cancel := context.WithTimeout(ctx, p.Timeout)
 	defer cancel()
 	settled := false
