@@ -406,8 +406,10 @@ func canonicalColumnID(d db.Dialect, name string) string {
 	switch d.(type) {
 	case db.Postgres:
 		return name
-	case db.SQLite, db.MySQL, db.MSSQL:
+	case db.SQLite, db.MySQL:
 		return strings.ToLower(name)
+	case db.MSSQL:
+		return name
 	case nil:
 	}
 	return strings.ToLower(name)

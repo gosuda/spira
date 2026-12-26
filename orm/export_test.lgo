@@ -1,0 +1,7 @@
+package orm
+
+import "github.com/gosuda/spira/db"
+
+func CanonicalColumnIDForTest(d db.Dialect, name string) string {
+	return canonicalColumnID(d, name)
+}
