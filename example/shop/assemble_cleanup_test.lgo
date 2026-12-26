@@ -1,0 +1,28 @@
+package main_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	shopmain "github.com/gosuda/spira/example/shop"
+)
+
+func TestFailedAssemblyLeavesNoDatabaseBehind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	dsn := fmt.Sprintf("file:shop93a-%d?mode=memory&cache=shared", time.Now().UnixNano())
+
+	settings := shopmain.Settings{Addr: "not-an-address", DSN: dsn, ViteOrigin: "http://127.0.0.1:5173", PublicURL: "http://127.0.0.1:8080"}
+	_, assembleErr := shopmain.AssembleForTest(ctx, settings, nil)
+	if assembleErr == nil {
+		t.Fatal("assembly accepted a listen address without host:port")
+	}
+
+	probe := openMemoryPool(t, dsn)
+	if _, err := db.Exec(ctx, probe, "CREATE TABLE orders (id INTEGER)"); err != nil {
+		t.Fatalf("the failed assembly left its database alive: %v", err)
+	}
+}

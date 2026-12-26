@@ -94,6 +94,14 @@ func assemble(ctx context.Context, settings Settings, service *admin.Server?) (*
 	if pool == nil {
 		return nil, fmt.Errorf("shop: open pool: no pool")
 	}
+	application, err := buildApplication(ctx, settings, service, pool)
+	if err != nil {
+		return nil, errors.Join(err, stopShopPool(pool))
+	}
+	return application, nil
+}
+
+func buildApplication(ctx context.Context, settings Settings, service *admin.Server?, pool *db.Pool) (*Application?, error) {
 	assets, tags, dev, err := loadShopTags(settings.ViteOrigin)
 	if err != nil {
 		return nil, err
