@@ -105,6 +105,17 @@ func TestToolOfRootStructBackedOptionLeaf(t *testing.T) {
 	if seen.Present {
 		t.Fatalf("null option seen = %+v, want absent", seen)
 	}
+	if _, err := tool.Call(context.Background(), `"again"`); err != nil {
+		t.Fatalf("second string argument failed: %v", err)
+		return
+	}
+	if _, err := tool.Call(context.Background(), " \nnull\t"); err != nil {
+		t.Fatalf("padded null option argument failed: %v", err)
+		return
+	}
+	if seen.Present {
+		t.Fatalf("padded null option seen = %+v, want absent", seen)
+	}
 }
 
 func TestToolOfRootTimeLeaf(t *testing.T) {

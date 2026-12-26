@@ -84,13 +84,14 @@ func RouteSchema[In any]() schema.Schema {
 }
 
 func RouteFieldSchema[F any](dst *(F), source string) (schema.Schema, bool) {
+	if source != "body" {
+		return schema.FieldOf[F](any(dst))
+	}
 	const if comptime.IsStruct[F]() {
 		const for _, f := range comptime.Fields[F]() {
 			const if f.Name == "Value" {
 				const if comptime.TypeOf[F]() == comptime.TypeOf[rt.Option[f.Type]]() {
-					if source == "body" {
-						return WrapOptionalFieldSchema[f.Type](any(&dst.[f]))
-					}
+					return WrapOptionalFieldSchema[f.Type](any(&dst.[f]))
 				}
 			}
 		}
@@ -99,7 +100,13 @@ func RouteFieldSchema[F any](dst *(F), source string) (schema.Schema, bool) {
 }
 
 func WrapOptionalFieldSchema[T any](ptr any) (schema.Schema, bool) {
-	inner, ok := schema.FieldOf[T](ptr)
+	var inner schema.Schema
+	ok := false
+	const if comptime.IsStruct[T]() {
+		inner, ok = schema.FieldOf[T](ptr)
+	} else {
+		inner, ok = schema.FieldOf[T](ptr)
+	}
 	if !ok {
 		return nil, false
 	}

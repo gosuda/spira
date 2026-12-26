@@ -528,10 +528,11 @@ func ValidateBindJSONNullValue[F any](dst *(F), body []byte, inOption bool) erro
 		rt.Option[float32], float32?, rt.Option[float64], float64?, rt.Option[[]byte], []byte?, rt.Option[time.Time], time.Time?, rt.Option[time.Duration], time.Duration?:
 		return nil
 	}
+	if inOption {
+		return nil
+	}
 	const if comptime.IsStruct[F]() {
-		if !inOption && BindJSONShape[F](dst) {
-			return ValidateBindJSONOptionNull[F](dst, body)
-		}
+		return ValidateBindJSONOptionNull[F](dst, body)
 	}
 	return nil
 }
@@ -558,8 +559,10 @@ func ValidateBindJSONOptionNull[F any](dst *(F), body []byte) error {
 	var err error
 	const if comptime.IsStruct[F]() {
 		const for _, f := range comptime.Fields[F]() {
-			if f.Name == "Value" {
-				err = ValidateBindJSONNullValue[f.Type](&dst.[f], body, true)
+			const if f.Name == "Value" {
+				const if comptime.TypeOf[F]() == comptime.TypeOf[rt.Option[f.Type]]() {
+					err = ValidateBindJSONNullValue[f.Type](&dst.[f], body, true)
+				}
 			}
 		}
 	}
@@ -593,14 +596,7 @@ func UnmarshalBindJSON[F any](dst *(F), body []byte) error {
 		rt.Option[[]int], rt.Option[[]int8], rt.Option[[]int16], rt.Option[[]int32], rt.Option[[]int64],
 		rt.Option[[]uint], rt.Option[[]uint16], rt.Option[[]uint32], rt.Option[[]uint64],
 		rt.Option[[]float32], rt.Option[[]float64], rt.Option[[]time.Time], rt.Option[[]time.Duration]:
-		if BindJSONNull(body) {
-			return nil
-		}
-		if err := json.Unmarshal(body, &dst.Value, json.RejectUnknownMembers(true)); err != nil {
-			return err
-		}
-		dst.Present = true
-		return nil
+		return UnmarshalBindJSONOption[F](dst, body)
 	case string?, bool?,
 		int?, int8?, int16?, int32?, int64?,
 		uint?, uint8?, uint16?, uint32?, uint64?,
@@ -609,24 +605,24 @@ func UnmarshalBindJSON[F any](dst *(F), body []byte) error {
 		[]int?, []int8?, []int16?, []int32?, []int64?,
 		[]uint?, []uint16?, []uint32?, []uint64?,
 		[]float32?, []float64?, []time.Time?, []time.Duration?:
-		if BindJSONNull(body) {
-			return nil
-		}
 		return UnmarshalBindJSONPayloadOption(body, dst)
 	}
 	const if comptime.IsStruct[F]() {
-		if BindJSONShape[F](dst) {
-			if BindJSONNull(body) {
-				return nil
+		const for _, f := range comptime.Fields[F]() {
+			const if f.Name == "Value" {
+				const if comptime.TypeOf[F]() == comptime.TypeOf[rt.Option[f.Type]]() {
+					return UnmarshalBindJSONOption[F](dst, body)
+				}
 			}
-			return UnmarshalBindJSONOption[F](dst, body)
 		}
 	}
 	return json.Unmarshal(body, dst, json.RejectUnknownMembers(true))
 }
 
-
 func UnmarshalBindJSONPayloadOption[T any](body []byte, dst *(T?)) error {
+	if BindJSONNull(body) {
+		return nil
+	}
 	var payload T
 	if err := json.Unmarshal(body, &payload, json.RejectUnknownMembers(true)); err != nil {
 		return err
@@ -636,14 +632,17 @@ func UnmarshalBindJSONPayloadOption[T any](body []byte, dst *(T?)) error {
 }
 
 func UnmarshalBindJSONOption[F any](dst *(F), body []byte) error {
+	if BindJSONNull(body) {
+		return nil
+	}
 	var decodeErr error
 	var present any
 	const if comptime.IsStruct[F]() {
 		const for _, f := range comptime.Fields[F]() {
-			if f.Name == "Value" {
+			const if f.Name == "Value" {
 				decodeErr = json.Unmarshal(body, &dst.[f], json.RejectUnknownMembers(true))
 			}
-			if f.Name == "Present" && BindBoolPointer(any(&dst.[f])) {
+			const if f.Name == "Present" {
 				present = any(&dst.[f])
 			}
 		}
@@ -651,7 +650,7 @@ func UnmarshalBindJSONOption[F any](dst *(F), body []byte) error {
 	if decodeErr != nil {
 		return decodeErr
 	}
-	if present != nil {
+	if present != nil && BindBoolPointer(present) {
 		SetPresentAny(present)
 	}
 	return nil
