@@ -19,11 +19,11 @@ func TestCloseReplyWriteReportsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
+	var fired sync.Locked[bool]
+	watchdog := time.AfterFunc(2*time.Second, func() { fired.WithLock(func(v *bool) { *v = true }); if cerr := peer.Close(); cerr != nil { t.Logf("watchdog close peer: %v", cerr) } })
 	var nextErr sync.Locked[error]
 	run := func() error {
 		go group (t.Context()) {
-			// The peer sends a masked empty close frame (the mask bit that the endpoint role requires) and never reads the reply, so
-			// the close-reply write stays blocked until cancellation.
 			go func() {
 				if _, err := peer.Write([]byte{0x88, 0x80, 0x01, 0x02, 0x03, 0x04}); err != nil {
 					t.Errorf("write close frame: %v", err)
@@ -38,6 +38,12 @@ func TestCloseReplyWriteReportsCancellation(t *testing.T) {
 	}
 	if err := run(); err != nil {
 		t.Fatalf("run: %v", err)
+	}
+	watchdog.Stop()
+	var didFire bool
+	fired.WithLock(func(v *bool) { didFire = *v })
+	if didFire {
+		t.Fatalf("cancellation did not unblock Next within 2s")
 	}
 
 	var got error
