@@ -111,20 +111,13 @@ func runSharedParentCancellation(b *testing.B, n int) {
 		iterations++
 	}
 
-	var before, after runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&before)
-	runtime.KeepAlive(topic)
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(live)
-
 	b.ReportMetric(float64(stormNanos)/float64(iterations)/float64(n), "ns/cancel")
 	b.ReportMetric(float64(stormPublishNanos)/float64(iterations)/float64(probeCount), "ns/publish-storm")
 	b.ReportMetric(float64(fullNanos)/float64(iterations)/float64(probeCount), "ns/publish")
 	b.ReportMetric(float64(liveTotal)/float64(iterations), "subs-live")
 	b.ReportMetric(float64(slotsTotal)/float64(iterations), "subs-slots")
-	b.ReportMetric(float64(after.HeapAlloc)-float64(before.HeapAlloc), "retained-B")
+	runtime.KeepAlive(live)
+	runtime.KeepAlive(topic)
 }
 
 type churnShape struct {

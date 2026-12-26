@@ -110,6 +110,8 @@ func (set *subscriptionSet[T]) compactLocked() {
 	clear(set.list[len(live):])
 	set.list = set.list[:len(live)]
 	set.scratch = live[:cap(live)]
+	clear(set.scratch)
+	set.scratch = set.scratch[:0]
 	set.detached = 0
 }
 
