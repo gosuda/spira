@@ -63,8 +63,6 @@ func File(path string) (Source, error) {
 const remoteTimeout = 10 * time.Second
 const remoteLimit = 1 << 20
 
-var singleFetch = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
 func Remote(ctx context.Context, url string) (Source, error) {
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
@@ -72,7 +70,9 @@ func Remote(ctx context.Context, url string) (Source, error) {
 	if err != nil {
 		return mapSource{}, fmt.Errorf("config: remote %q: %w", url, err)
 	}
-	resp, err := singleFetch.Do(req)
+	fetch := *http.DefaultClient
+	fetch.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := fetch.Do(req)
 	if err != nil {
 		return mapSource{}, fmt.Errorf("config: remote %q: %w", url, err)
 	}
