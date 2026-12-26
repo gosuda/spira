@@ -12,6 +12,7 @@ import (
 	"logos/sync"
 
 	"github.com/gosuda/spira/ai/anthropic"
+	"github.com/gosuda/spira/fault"
 	"github.com/gosuda/spira/resilience"
 )
 
@@ -88,6 +89,14 @@ func TestRetryHoldNeverRunsWhileTheCircuitIsOpen(t *testing.T) {
 	elapsed := time.Since(start)
 	if !errors.Is(err, resilience.ErrCircuitOpen) {
 		t.Fatalf("chat error = %v, want resilience.ErrCircuitOpen", err)
+	}
+	got := fault.Of(err)
+	if got == nil {
+		t.Fatalf("classified fault = %v, want resilience.ErrCircuitOpen", got)
+		return
+	}
+	if !errors.Is(got, resilience.ErrCircuitOpen) {
+		t.Fatalf("classified fault = %v, want resilience.ErrCircuitOpen", got)
 	}
 	if elapsed >= 400*time.Millisecond {
 		t.Fatalf("elapsed = %v, want < 400ms", elapsed)

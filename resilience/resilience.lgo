@@ -52,7 +52,7 @@ func Do[T any](ctx context.Context, p Policy, call func(ctx context.Context) (T,
 		}
 		tk, admitErr := admit(p)
 		if admitErr != nil {
-			return zero, halted(ctx, errors.Join(last, admitErr))
+			return zero, halted(ctx, admitErr)
 		}
 		if err := beforeAttempt(ctx, p, tk); err != nil {
 			return zero, errors.Join(last, err)
