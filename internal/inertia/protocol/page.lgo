@@ -214,7 +214,7 @@ func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
 		shell.Status = http.StatusOK
 	}
 	if s.visit.Inertia {
-		s.rendered = true
+		s.rendered = !isHead(ex)
 		ex.ResponseHeader().Set("X-Inertia", "true")
 		return web.Raw{ContentType: "application/json", Status: shell.Status, Bytes: out.Bytes()}, nil
 	}
@@ -227,6 +227,6 @@ func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
 	if err := view.Render(d.ctx, &html, shell.Layout(ex, d.component, mount)); err != nil {
 		return nil, ErrEncode.Wrap(fmt.Errorf("inertia: render layout: %w", err))
 	}
-	s.rendered = true
+	s.rendered = !isHead(ex)
 	return web.Raw{ContentType: "text/html; charset=utf-8", Status: shell.Status, Bytes: html.Bytes()}, nil
 }

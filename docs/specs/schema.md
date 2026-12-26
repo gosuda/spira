@@ -95,3 +95,9 @@ func WireName(tag string, name string) string
 
 - The package does not describe maps, channels or fixed-size arrays; each panics. A pointer field never reaches `Of`: a literal missing a non-nil pointer value is refused at compile time.
 - Only the `json` tag names the wire; every other tag is ignored.
+
+## Stabilization contracts (#69, #92)
+
+- `Of[T]` follows the same leaf classification order as `FieldOf` so named scalars (`~string`, `~bool`, `~int*`, `~uint*`, `~float*`) and named string slices (`~[]string`) work at root and in fields.
+- `[][]byte` maps to an array of `String` leaves.
+- Duplicate normalized JSON property names within one object (for example `json:"id"` and `json:"id,omitempty"`) panic with the property name and both Go field names.

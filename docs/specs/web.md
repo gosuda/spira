@@ -157,7 +157,7 @@ func (l *RejectLog) Add(field string, rule string, cause string)
 func (l *RejectLog) Empty() bool
 func (l *RejectLog) Text() string
 func LogRejected(rejected *RejectLog)
-func unknownMember(err error) (string, bool)
+func UnknownMember(err error) (string, bool)
 
 func CountBody[In any]() int
 func CountForm[In any]() int
@@ -171,7 +171,7 @@ func LookupSource(req *http.Request, source string, key string) (string, bool, e
 func lookupQuery(raw string, key string) (string, bool, error)
 func ParseFormBody(ctx *Context, req *http.Request, want bool) error
 func ReadBody(req *http.Request, max int64) ([]byte, error)
-func BindJSONField(dst any, spec BindSpec, body []byte, errs *validate.Errors)
+func BindJSONField[F any](dst *(F), spec BindSpec, body []byte, errs *validate.Errors)
 func SetStringAny(dst any, raw string) error
 func SetPresentAny(dst any)
 func BindPlain(dst any, spec BindSpec, errs *validate.Errors) bool

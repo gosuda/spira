@@ -136,3 +136,9 @@ export function installLiveUpdates(): void
 
 - The server does not render React, Svelte or Solid. Each of those needs a JavaScript runtime.
 - The entry glob does not include `.wasm`. A caller can still pass a wasm loader to `defineIslands`.
+
+## Stabilization contracts (#67, #68, #89)
+
+- Missing `props` defaults to `"{}"`; an explicit empty `props=""` attribute is invalid JSON (zero loads, fallback preserved, one `console.error`). Disconnection during `adapter.mount` schedules disposal.
+- `wasm.ts` validates the start handle (`go.run` function), skips occupied `spira-wasm-<n>` host IDs via `ownerDocument.getElementById`, passes the raw validated JSON string (`rawProps ?? JSON.stringify(props)`) to preserve 64-bit integer precision, and attaches a rejection handler to `go.run(...)` that logs the error and restores fallback if connected and empty.
+- `slots.ts` indexes `<spira-slot>` targets by exact ID once per batch, discards targets outside `root.contains(slot)`, adds newly revealed slots incrementally, loops until no pending template can resolve (supporting child-before-parent nested templates), and starts `MutationObserver` before the initial sweep.

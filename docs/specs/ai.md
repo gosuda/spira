@@ -475,3 +475,7 @@ func Structured[T any](text string) (T, error)
 - Lucene, vector-store and decision tool indexes. Each needs a library or a second model call.
 - JSON Schema generation for the format instruction. It waits for the `schema` package.
 - Thinking-tag removal. The listed rules cover fences and whitespace only.
+
+## Stabilization contracts (#92)
+
+- `ai.ToolOf` decodes `[][]byte` fields as literal UTF-8 byte strings (without base64 decoding) and supports named slices of `string` (`~[]string`), matching `schema.Of`.

@@ -1,0 +1,85 @@
+package schema_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/schema"
+)
+
+type tagList []string
+
+type chunkInput struct {
+	Chunks [][]byte `json:"chunks"`
+	Tags   tagList  `json:"tags"`
+}
+
+type dupRoot struct {
+	ID    string `json:"id"`
+	IDAlt string `json:"id,omitempty"`
+}
+
+type dupInner struct {
+	Key    string `json:"key"`
+	KeyAlt string `json:"key,omitempty"`
+}
+
+type dupNested struct {
+	Inner dupInner `json:"inner"`
+}
+
+func TestByteSlicesAndNamedStringSlice(t *testing.T) {
+	got := schema.Of[chunkInput]()
+	obj, ok := got.(schema.Object)
+	if !ok {
+		t.Fatalf("schema.Of[chunkInput] = %T, want schema.Object", got)
+	}
+	if len(obj.Fields) != 2 {
+		t.Fatalf("len(obj.Fields) = %d, want 2", len(obj.Fields))
+	}
+	for _, want := range []struct {
+		idx  int
+		wire string
+	}{
+		{0, "chunks"},
+		{1, "tags"},
+	} {
+		f := obj.Fields[want.idx]
+		if f.Wire != want.wire {
+			t.Fatalf("field %d wire = %q, want %q", want.idx, f.Wire, want.wire)
+		}
+		arr, ok := f.Schema.Value.(schema.Array)
+		if !ok {
+			t.Fatalf("field %s = %T, want schema.Array", f.Wire, f.Schema.Value)
+		}
+		if _, ok := arr.Items.Value.(schema.String); !ok {
+			t.Fatalf("field %s items = %T, want schema.String", f.Wire, arr.Items.Value)
+		}
+	}
+}
+
+func assertSchemaPanics(t *testing.T, label string, fn func(), wants ...string) {
+	t.Helper()
+	var msg string
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				msg = r.(string)
+			}
+		}()
+		fn()
+	}()
+	if msg == "" {
+		t.Fatalf("%s: expected panic, got none", label)
+	}
+	for _, w := range wants {
+		if !strings.Contains(msg, w) {
+			t.Fatalf("%s: panic %q missing %q", label, msg, w)
+		}
+	}
+}
+
+func TestDuplicateNormalizedJSONPropertyPanics(t *testing.T) {
+	assertSchemaPanics(t, "root", func() { _ = schema.Of[dupRoot]() }, "id", "ID", "IDAlt")
+	assertSchemaPanics(t, "nested", func() { _ = schema.Of[dupNested]() }, "key", "Key", "KeyAlt")
+}

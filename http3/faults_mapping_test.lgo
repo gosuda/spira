@@ -203,16 +203,11 @@ func (c *h3SecondCloseUDP) closesSoFar() int {
 	return c.closes
 }
 
-func startH3WrappedUDPProbe(ctx context.Context, t *testing.T, udp net.PacketConn) *http3.Server? {
+func startH3WrappedUDPProbe(ctx context.Context, t *testing.T, listener net.Listener, udp net.PacketConn) *http3.Server? {
 	t.Helper()
 	cert, pool := testCert(t)
 	if pool == nil {
 		t.Fatal("cert pool missing")
-		return nil
-	}
-	listener, err := net.Listen("tcp", udp.LocalAddr().String())
-	if err != nil {
-		t.Fatalf("listen TCP: %v", err)
 		return nil
 	}
 	server := &http3.Server{Router: web.NewRouter(), TLS: &tls.Config{Certificates: []tls.Certificate{cert}}, H3: true, ShutdownGrace: 20 * time.Millisecond}
@@ -251,18 +246,14 @@ func startH3WrappedUDPProbe(ctx context.Context, t *testing.T, udp net.PacketCon
 func TestH3UDPSecondCloseSentinel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	real, lerr := net.ListenPacket("udp", "127.0.0.1:0")
-	if lerr != nil {
-		t.Fatalf("listen UDP: %v", lerr)
-		return
-	}
+	listener, real := bindH3CallerSockets(t)
 	t.Cleanup(func() {
 		if cerr := real.Close(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
 			t.Errorf("cleanup UDP: %v", cerr)
 		}
 	})
 	wrapped := &h3SecondCloseUDP{PacketConn: real}
-	server := startH3WrappedUDPProbe(ctx, t, wrapped)
+	server := startH3WrappedUDPProbe(ctx, t, listener, wrapped)
 	if server == nil {
 		return
 	}

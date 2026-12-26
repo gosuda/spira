@@ -184,3 +184,8 @@ area base br col embed hr img input link meta param source track wbr
 
 - The package has no template language. A view is a function that returns a `Node`.
 - Tag functions exist only for the list above. Any other tag uses `El`.
+
+## Stabilization contracts (#90)
+
+- `parentForbidsSlot` rejects deferred slots under raw/escapable text elements `textarea`, `title`, `script`, and `style` (case-insensitively) during both preflight (`CheckSlots`) and `Render`.
+- Slot resolution uses a streaming `go group` coordinator capped at 8 active resolvers so ready child slots begin immediately after their parent writes without waiting on unrelated siblings.
