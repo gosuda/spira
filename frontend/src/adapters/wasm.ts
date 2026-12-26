@@ -100,7 +100,7 @@ export function mount(
 	}
 	Reflect.set(globalThis, "__spiraIsland", {
 		hostId: target.id,
-		props: raw,
+		props: raw === "" ? "{}" : raw,
 	});
 	const fallback = Array.from(target.childNodes);
 	for (const child of fallback) {
