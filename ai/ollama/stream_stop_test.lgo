@@ -80,9 +80,12 @@ func TestStreamReturnsWithoutWaitingForAHeldOpenBody(t *testing.T) {
 		srv.Close()
 	})
 
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
 	started := time.Now()
 	faults := 0
-	for _, err := range testClient(srv).Stream(context.Background(), streamRequest()) {
+	for _, err := range testClient(srv).Stream(ctx, streamRequest()) {
 		if err != nil {
 			faults++
 		}
