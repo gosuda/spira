@@ -411,6 +411,9 @@ func (c *Conn) nextMessage(ctx context.Context) (Kind, []byte, error) {
 		}
 		done, kind, perr := c.dispatch(ctx, k, payload)
 		if perr != nil {
+			if reportCtxErr && ctx.Err() != nil {
+				return 0, nil, errors.Join(ctx.Err(), perr, c.closeConn())
+			}
 			return 0, nil, perr
 		}
 		if done {
