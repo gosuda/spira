@@ -1067,59 +1067,104 @@ func TestRedirectOnTheSameOriginKeepsTheKey(t *testing.T) {
 
 const heldBackoffCeiling = time.Duration(1 << 60)
 
-type invalidRetryTransport struct {
-	calls     *atomic.Int64
-	failUntil int64
+type invalidRetry struct {
+	rec       *recorder
+	failUntil int
 	okType    string
 	okBody    string
+	onFail    func()
 }
 
-func (tr *invalidRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := req.Context().Err(); err != nil {
-		return nil, err
+func (s *invalidRetry) serve(t *testing.T) *httptest.Server {
+	onFail := s.onFail
+	if onFail == nil {
+		onFail = func() {}
 	}
-	n := tr.calls.Add(1)
-	header := make(http.Header)
-	if n <= tr.failUntil {
-		header.Set("Content-Type", "application/json")
-		header.Set("Retry-After", "invalid")
-		errBody := `{"type":"error","error":{"type":"api_error","message":"try later"}}`
-		return &http.Response{StatusCode: http.StatusInternalServerError, Header: header, Body: io.NopCloser(strings.NewReader(errBody))}, nil
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("server read: %v", err)
+		}
+		n, ok := s.rec.admit(r, string(raw))
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if n <= s.failUntil {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "invalid")
+			w.WriteHeader(http.StatusInternalServerError)
+			if _, err := io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"try later"}}`); err != nil {
+				t.Errorf("server write: %v", err)
+			}
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			onFail()
+			return
+		}
+		w.Header().Set("Content-Type", s.okType)
+		if _, err := io.WriteString(w, s.okBody); err != nil {
+			t.Errorf("server write: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func assertCancelledWhilePaused(t *testing.T, run func(*anthropic.Client, context.Context) error) {
+	t.Helper()
+	rec := &recorder{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	plan := &invalidRetry{rec: rec, failUntil: 1 << 30, onFail: cancel}
+	srv := plan.serve(t)
+	c := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 2, Base: heldBackoffCeiling, Max: heldBackoffCeiling}},
 	}
-	header.Set("Content-Type", tr.okType)
-	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(tr.okBody))}, nil
+	if err := run(c, ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled retry err = %v, want context.Canceled while waiting in backoff", err)
+	}
+	if got := rec.count(); got != 1 {
+		t.Fatalf("requests during held backoff = %d, want 1", got)
+	}
+	if !strings.Contains(rec.body(0), "claude-opus-5-5") {
+		t.Fatalf("request body: %s", rec.body(0))
+	}
+}
+
+func assertInvalidRetryRecovers(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
+	t.Helper()
+	rec := &recorder{}
+	plan := &invalidRetry{rec: rec, failUntil: 2, okType: okType, okBody: okBody}
+	srv := plan.serve(t)
+	c := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 4 * time.Millisecond}},
+	}
+	if err := run(c, t.Context()); err != nil {
+		t.Fatalf("recovery after invalid Retry-After: %v", err)
+	}
+	if got := rec.count(); got != 3 {
+		t.Fatalf("requests after recovery = %d, want 3", got)
+	}
+	if rec.body(1) != rec.body(0) || rec.body(2) != rec.body(0) {
+		t.Fatalf("retry bodies differ:\n%s\n%s\n%s", rec.body(0), rec.body(1), rec.body(2))
+	}
+	if !strings.Contains(rec.body(2), "claude-opus-5-5") {
+		t.Fatalf("request body: %s", rec.body(2))
+	}
 }
 
 func assertRetryBackoffHoldsAttempt(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
 	t.Helper()
-	var heldCalls atomic.Int64
-	heldClient := &anthropic.Client{
-		BaseURL: "http://anthropic.invalid",
-		Key:     "test-key",
-		HTTP:    &http.Client{Transport: &invalidRetryTransport{calls: &heldCalls, failUntil: 1, okType: okType, okBody: okBody}},
-		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 2, Base: heldBackoffCeiling, Max: heldBackoffCeiling}},
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
-	defer cancel()
-	if err := run(heldClient, ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("held retry err = %v, want context.DeadlineExceeded while waiting in backoff", err)
-	}
-	if got := heldCalls.Load(); got != 1 {
-		t.Fatalf("calls during held backoff = %d, want 1", got)
-	}
-	var okCalls atomic.Int64
-	okClient := &anthropic.Client{
-		BaseURL: "http://anthropic.invalid",
-		Key:     "test-key",
-		HTTP:    &http.Client{Transport: &invalidRetryTransport{calls: &okCalls, failUntil: 2, okType: okType, okBody: okBody}},
-		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 4 * time.Millisecond}},
-	}
-	if err := run(okClient, t.Context()); err != nil {
-		t.Fatalf("recovery after invalid Retry-After: %v", err)
-	}
-	if got := okCalls.Load(); got != 3 {
-		t.Fatalf("calls after recovery = %d, want 3", got)
-	}
+	assertCancelledWhilePaused(t, run)
+	assertInvalidRetryRecovers(t, okType, okBody, run)
 }
 
 func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
