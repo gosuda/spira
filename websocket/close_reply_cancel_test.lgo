@@ -1,0 +1,48 @@
+package websocket_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"logos/sync"
+)
+
+func TestCloseReplyWriteReportsCancellation(t *testing.T) {
+	conn, peer := hijackedPipe(t)
+	defer func() {
+		if err := peer.Close(); err != nil {
+			t.Logf("close peer: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var nextErr sync.Locked[error]
+	run := func() error {
+		go group (t.Context()) {
+			// The peer sends a masked empty close frame (the mask bit that the endpoint role requires) and never reads the reply, so
+			// the close-reply write stays blocked until cancellation.
+			go func() {
+				if _, err := peer.Write([]byte{0x88, 0x80, 0x01, 0x02, 0x03, 0x04}); err != nil {
+					t.Errorf("write close frame: %v", err)
+				}
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
+			_, _, err := conn.Next(ctx)
+			nextErr.WithLock(func(slot *error) { *slot = err })
+		}
+		return nil
+	}
+	if err := run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+
+	var got error
+	nextErr.WithLock(func(slot *error) { got = *slot })
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("Next err = %v, want context.Canceled", got)
+	}
+}
