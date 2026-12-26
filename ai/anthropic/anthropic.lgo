@@ -87,7 +87,7 @@ func (c *Client) Chat(ctx context.Context, req ai.Request) (ai.Reply, error) {
 	if retry := c.Policy.Retry; retry != nil {
 		budget = retry.Max
 	}
-	out, err := resilience.Do[chatResponse](ctx, c.Policy, func(actx context.Context) (chatResponse, error) {
+	out, err := resilience.Do[chatResponse](ctx, c.attemptPolicy(), func(actx context.Context) (chatResponse, error) {
 		if err := holdUntil(ctx, hold); err != nil {
 			return chatResponse{}, ErrProviderError.Wrap(err)
 		}
@@ -125,7 +125,7 @@ func (c *Client) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 	var hold time.Time
 	outerCtx, cancelOuter := context.WithCancelCause(ctx)
 	defer cancelOuter(nil)
-	policy := c.streamPolicy()
+	policy := c.attemptPolicy()
 	head, err := resilience.Do[streamHead](ctx, policy, c.headCall(headAttempt{ctx: ctx, payload: payload, budget: budget, hold: &hold, outer: outerCtx}))
 	if err != nil {
 		yield ai.Chunk{}, err
@@ -143,7 +143,7 @@ func (c *Client) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 	}
 }
 
-func (c *Client) streamPolicy() resilience.Policy {
+func (c *Client) attemptPolicy() resilience.Policy {
 	policy := c.Policy
 	if policy.Timeout <= 0 {
 		policy.Timeout = 10 * time.Second
