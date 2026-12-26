@@ -5,18 +5,27 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"logos/sync"
 
 	"github.com/gosuda/spira/ai/anthropic"
 	"github.com/gosuda/spira/resilience"
 )
 
+func callCount(c *sync.Locked[int]) int {
+	n := 0
+	c.WithLock(func(v *int) { n = *v })
+	return n
+}
+
 func TestRetryHoldOutlivesTheAttemptTimeout(t *testing.T) {
-	var calls atomic.Int32
+	var calls sync.Locked[int]
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
+		n := 0
+		calls.WithLock(func(v *int) { *v++; n = *v })
+		if n == 1 {
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusTooManyRequests)
 			if _, err := io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`); err != nil {
@@ -45,7 +54,7 @@ func TestRetryHoldOutlivesTheAttemptTimeout(t *testing.T) {
 	if _, err := client.Chat(ctx, ask()); err != nil {
 		t.Fatalf("chat after a one second hold against a 200ms attempt: %v", err)
 	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("provider calls = %d, want exactly 2", got)
+	if callCount(&calls) != 2 {
+		t.Fatalf("provider calls = %d, want exactly 2", callCount(&calls))
 	}
 }

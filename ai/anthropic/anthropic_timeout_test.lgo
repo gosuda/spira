@@ -2,6 +2,7 @@ package anthropic_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,8 +68,16 @@ func TestChatKeepsAShortPositiveTimeout(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := client.Chat(ctx, ask()); err == nil {
+	started := time.Now()
+	_, err := client.Chat(ctx, ask())
+	if err == nil {
 		t.Fatal("chat accepted a response that outlived a 50ms timeout")
+	}
+	if !errors.Is(err, resilience.ErrTimeout) {
+		t.Fatalf("chat error = %v, want %v", err, resilience.ErrTimeout)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("chat took %v, want timeout within one second", elapsed)
 	}
 }
 
