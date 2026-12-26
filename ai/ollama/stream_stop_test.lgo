@@ -26,7 +26,7 @@ func TestStreamStopsAfterADecodeError(t *testing.T) {
 
 	var faults, afterFault int
 	seen := false
-	for _, err := range testClient(srv).Stream(context.Background(), streamRequest()) {
+	for _, err := range testClient(srv).Stream(boundedContext(t), streamRequest()) {
 		if err != nil {
 			faults++
 			seen = true
@@ -50,7 +50,7 @@ func TestCollectReportsTheDecodeFault(t *testing.T) {
 	srv := httptest.NewServer(serveBody(t, http.StatusOK, "application/x-ndjson", body))
 	t.Cleanup(srv.Close)
 
-	_, err := ai.Collect(testClient(srv).Stream(context.Background(), streamRequest()))
+	_, err := ai.Collect(testClient(srv).Stream(boundedContext(t), streamRequest()))
 	if err == nil {
 		t.Fatalf("err = nil, want the stream cut fault")
 	}
@@ -80,8 +80,7 @@ func TestStreamReturnsWithoutWaitingForAHeldOpenBody(t *testing.T) {
 		srv.Close()
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	ctx := boundedContext(t)
 
 	started := time.Now()
 	faults := 0
@@ -96,4 +95,11 @@ func TestStreamReturnsWithoutWaitingForAHeldOpenBody(t *testing.T) {
 	if faults != 1 {
 		t.Fatalf("faults = %d, want exactly one", faults)
 	}
+}
+
+func boundedContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }
