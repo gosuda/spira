@@ -95,6 +95,7 @@ beforeEach(() => {
 	wasmLoads = 0;
 	pendingLoads = 0;
 	pendingResolvers = [];
+	runImpl = null;
 });
 
 afterEach(async () => {
@@ -299,5 +300,118 @@ describe("island moves", () => {
 		expect(reactDisposable.cleanups).toBe(0);
 		expect(pendingLoads).toBe(2);
 		expect(box.contains(el)).toBe(true);
+	});
+
+	test("a wasm island moved synchronously during mount keeps its single Go program", async () => {
+		installStubs();
+		const box = document.createElement("div");
+		document.body.append(box);
+		let marker: HTMLElement | null = null;
+		runImpl = () => {
+			const contract = Reflect.get(globalThis, "__spiraIsland") as
+				| { hostId: string }
+				| undefined;
+			const host =
+				contract === undefined
+					? null
+					: document.getElementById(contract.hostId);
+			host?.remove();
+			if (host !== null) {
+				box.append(host);
+			}
+			marker = document.createElement("span");
+			marker.dataset.go = "program";
+			host?.append(marker);
+			return Promise.resolve();
+		};
+		const el = island(wasmEntry);
+		el.id = "ticker-host";
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		await flushDispose();
+		await flushDispose();
+		expect(wasmLoads).toBe(1);
+		expect(runCalls.length).toBe(1);
+		expect(marker).not.toBeNull();
+		expect(el.querySelector('[data-go="program"]')).toBe(marker);
+		expect(box.contains(el)).toBe(true);
+	});
+
+	test("a wasm island removed synchronously during mount starts one new program on re-insertion", async () => {
+		installStubs();
+		let firstRun = true;
+		runImpl = () => {
+			const contract = Reflect.get(globalThis, "__spiraIsland") as
+				| { hostId: string }
+				| undefined;
+			const host =
+				contract === undefined
+					? null
+					: document.getElementById(contract.hostId);
+			if (firstRun) {
+				firstRun = false;
+				host?.remove();
+			}
+			const marker = document.createElement("span");
+			marker.dataset.go = "program";
+			host?.append(marker);
+			return Promise.resolve();
+		};
+		const el = island(wasmEntry);
+		el.id = "ticker-host";
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		await flushDispose();
+		await flushDispose();
+		expect(el.isConnected).toBe(false);
+		expect(wasmLoads).toBe(1);
+		expect(runCalls.length).toBe(1);
+		document.body.append(el);
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(2);
+		});
+		await flushDispose();
+		await flushDispose();
+		expect(wasmLoads).toBe(2);
+		expect(runCalls.length).toBe(2);
+		el.remove();
+		await flushDispose();
+		await flushDispose();
+		expect(wasmLoads).toBe(2);
+		expect(runCalls.length).toBe(2);
+	});
+
+	test("a pending load removed before resolution does not mount until re-inserted", async () => {
+		resetReactDisposable();
+		const el = island(pendingEntry);
+		await vi.waitFor(() => {
+			expect(pendingLoads).toBe(1);
+		});
+		el.remove();
+		await flushDispose();
+		await flushDispose();
+		pendingResolvers[0]?.({ default: reactDisposableDefault });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(el.querySelector("span")?.textContent).toBe("fallback");
+		expect(reactDisposable.effectRuns).toBe(0);
+		expect(pendingLoads).toBe(1);
+		document.body.append(el);
+		await vi.waitFor(() => {
+			expect(pendingLoads).toBe(2);
+		});
+		pendingResolvers[1]?.({ default: reactDisposableDefault });
+		await vi.waitFor(() => {
+			expect(el.querySelector("span")?.textContent).toBe("react go 0");
+		});
+		el.remove();
+		await vi.waitFor(() => {
+			expect(reactDisposable.cleanups).toBe(1);
+		});
+		await flushDispose();
+		await flushDispose();
+		expect(reactDisposable.cleanups).toBe(1);
+		expect(pendingLoads).toBe(2);
 	});
 });

@@ -144,6 +144,41 @@ describe("spira-island", () => {
 		expect(el.querySelector("button")).toBeNull();
 		spy.mockRestore();
 	});
+
+	test("mounts the react fixture when props is missing", async () => {
+		const el = document.createElement("spira-island");
+		el.setAttribute("entry", "example/shop/react.react.tsx");
+		el.setAttribute("when", "load");
+		document.body.append(el);
+		await vi.waitFor(() => {
+			expect(el.querySelector("button")).not.toBeNull();
+		});
+		const button = el.querySelector("button");
+		expect(button?.textContent).toBe("react 0");
+		expect(button?.getAttribute("data-label") ?? "").toBe("");
+	});
+
+	test.each(["", "   ", "\t\n "])(
+		"rejects present empty/whitespace props %j without calling the loader",
+		async (props) => {
+			const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+			const el = document.createElement("spira-island");
+			el.setAttribute("entry", "example/shop/react.react.tsx");
+			el.setAttribute("when", "load");
+			el.setAttribute("props", props);
+			el.innerHTML = "<span>fallback</span>";
+			document.body.append(el);
+			await vi.waitFor(() => {
+				expect(spy).toHaveBeenCalled();
+			});
+			expect(spy).toHaveBeenCalledTimes(1);
+			const message = String(spy.mock.calls[0]?.[0]);
+			expect(message).toContain("example/shop/react.react.tsx");
+			expect(el.querySelector("span")?.textContent).toBe("fallback");
+			expect(el.querySelector("button")).toBeNull();
+			spy.mockRestore();
+		},
+	);
 });
 
 describe("slot mover hardening", () => {

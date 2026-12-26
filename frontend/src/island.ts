@@ -78,6 +78,7 @@ export class SpiraIslandElement extends HTMLElement {
 	private idleId: number | null = null;
 	private activated = false;
 	private mounted = false;
+	private mounting = false;
 	private cleanup: IslandCleanup | null = null;
 	private disposeQueued = false;
 	private loadToken = 0;
@@ -85,7 +86,7 @@ export class SpiraIslandElement extends HTMLElement {
 
 	connectedCallback(): void {
 		this.cancelPendingDispose();
-		if (this.mounted) {
+		if (this.mounted || this.mounting) {
 			return;
 		}
 		const when = this.getAttribute("when") ?? "visible";
@@ -120,12 +121,15 @@ export class SpiraIslandElement extends HTMLElement {
 	}
 
 	private scheduleDispose(): void {
+		if (this.mounting) {
+			return;
+		}
 		this.loadToken += 1;
 		if (!this.mounted) {
 			this.activated = false;
 			return;
 		}
-		if (this.cleanup === null || this.disposeQueued) {
+		if (this.disposeQueued) {
 			return;
 		}
 		this.disposeQueued = true;
@@ -135,10 +139,11 @@ export class SpiraIslandElement extends HTMLElement {
 			}
 			this.disposeQueued = false;
 			this.disposeToken += 1;
-			this.cleanup?.();
+			const cleanup = this.cleanup;
 			this.cleanup = null;
 			this.mounted = false;
 			this.activated = false;
+			cleanup?.();
 		});
 	}
 
@@ -156,13 +161,10 @@ export class SpiraIslandElement extends HTMLElement {
 	}
 
 	private activate(): void {
-		if (this.activated || this.mounted) {
+		if (this.activated || this.mounted || this.mounting) {
 			return;
 		}
 		this.activated = true;
-		if (this.cleanup !== null) {
-			return;
-		}
 		const entry = this.getAttribute("entry") ?? "";
 		const rawProps = this.getAttribute("props") ?? "{}";
 		const props = parseProps(rawProps);
@@ -191,7 +193,12 @@ export class SpiraIslandElement extends HTMLElement {
 		}
 		try {
 			const module = await loader();
-			if (token !== this.loadToken || !this.isConnected) {
+			if (
+				token !== this.loadToken ||
+				!this.isConnected ||
+				this.mounted ||
+				this.mounting
+			) {
 				return;
 			}
 			const adapter = adapterFor(entry);
@@ -212,21 +219,24 @@ export class SpiraIslandElement extends HTMLElement {
 					this.append(...fallback);
 				}
 			};
-			const cleanup = adapter.mount(
-				this,
-				module.default,
-				props,
-				rawProps,
-				onError,
-			);
-			this.mounted = true;
-			if (typeof cleanup === "function") {
-				this.cleanup = cleanup;
+			this.mounting = true;
+			let cleanup: IslandCleanup | undefined;
+			try {
+				cleanup = adapter.mount(this, module.default, props, rawProps, onError);
+			} finally {
+				this.mounting = false;
 			}
+			this.mounted = true;
+			this.cleanup = typeof cleanup === "function" ? cleanup : null;
+			this.loadToken += 1;
 			if (!this.isConnected) {
 				this.scheduleDispose();
 			}
 		} catch (error) {
+			this.mounting = false;
+			if (!this.isConnected) {
+				this.activated = false;
+			}
 			console.error(`spira-island: failed to mount island "${entry}"`, error);
 		}
 	}
