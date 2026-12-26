@@ -21,6 +21,7 @@ import (
 const cartCookie = "spira_cart"
 
 const callTimeout = 10 * time.Second
+const cartEpoch = "cart-v2"
 
 type Feature struct {
 	DB *db.Pool
@@ -103,6 +104,9 @@ func (f *Feature) add(ctx *web.Context, in AddItemInput) (web.Reply, error) {
 func (f *Feature) remove(ctx *web.Context) (web.Reply, error) {
 	id, err := strconv.ParseInt(ctx.Request.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
+		return nil, ErrUnknownItem.Err()
+	}
+	if ctx.Request.FormValue("epoch") != cartEpoch {
 		return nil, ErrUnknownItem.Err()
 	}
 	call, cancel := context.WithTimeout(ctx.Ctx(), callTimeout)

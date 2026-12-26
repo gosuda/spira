@@ -233,7 +233,7 @@ func TestRemoveItem(t *testing.T) {
 	router := testRouter(pool)
 	added := postForm(t, router, "/cart/items", formCall{values: addValues("2", "1")})
 	cookies := added.Result().Cookies()
-	removed := postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	removed := postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{"epoch": {"cart-v2"}}, hx: true, cookies: cookies})
 	if removed.Code != http.StatusOK {
 		t.Fatalf("remove status = %d, want 200", removed.Code)
 		return

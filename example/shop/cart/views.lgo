@@ -37,6 +37,7 @@ func Items(items const []store.ListCartItemsRow) view.Node {
 				view.Form(
 					view.Attr("method", "post"),
 					view.Attr("action", $"/cart/items/{item.ID}/remove"),
+					view.Input(view.Attr("type", "hidden"), view.Attr("name", "epoch"), view.Attr("value", cartEpoch), view.Flag("hidden")),
 					view.Hx("post", $"/cart/items/{item.ID}/remove"),
 					view.Hx("target", "closest li"),
 					view.Hx("swap", "outerHTML"),

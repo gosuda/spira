@@ -7,6 +7,16 @@ import (
 	"testing"
 )
 
+const cartEpochValue = "cart-v2"
+
+func removeForm(id string, epoch string) formCall {
+	values := url.Values{}
+	if epoch != "" {
+		values.Set("epoch", epoch)
+	}
+	return formCall{values: values, hx: true}
+}
+
 func TestStaleRemoveLeavesAReplacementItem(t *testing.T) {
 	pool := openPool(t)
 	if pool == nil {
@@ -15,21 +25,52 @@ func TestStaleRemoveLeavesAReplacementItem(t *testing.T) {
 	router := testRouter(pool)
 	added := postForm(t, router, "/cart/items", formCall{values: addValues("1", "1")})
 	cookies := added.Result().Cookies()
-	postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{"epoch": {cartEpochValue}}, hx: true, cookies: cookies})
 	replaced := postForm(t, router, "/cart/items", formCall{values: addValues("2", "1"), cookies: cookies})
 	if replaced.Code != http.StatusOK && replaced.Code != http.StatusSeeOther && replaced.Code != http.StatusCreated {
 		t.Fatalf("adding the replacement status = %d", replaced.Code)
 	}
 	stale := postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
-	if stale.Code != http.StatusOK {
-		t.Fatalf("stale remove status = %d, want 200", stale.Code)
+	if stale.Code != http.StatusNotFound {
+		t.Fatalf("stale remove status = %d, want 404 from an invalidated form", stale.Code)
 	}
 	page := getWith(t, router, "/cart", cookies).Body.String()
 	if !strings.Contains(page, "Gadget") {
 		t.Fatalf("the stale remove deleted the replacement line: %s", page)
 	}
-	postForm(t, router, "/cart/items/2/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	postForm(t, router, "/cart/items/2/remove", formCall{values: url.Values{"epoch": {cartEpochValue}}, hx: true, cookies: cookies})
 	if page = getWith(t, router, "/cart", cookies).Body.String(); !strings.Contains(page, "empty") {
 		t.Fatalf("the fresh form did not remove the replacement: %s", page)
+	}
+}
+
+func TestRemoveFromAnOlderPageDeletesNothing(t *testing.T) {
+	pool := openPool(t)
+	if pool == nil {
+		return
+	}
+	router := testRouter(pool)
+	added := postForm(t, router, "/cart/items", formCall{values: addValues("1", "1")})
+	cookies := added.Result().Cookies()
+	stale := postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{"epoch": {"cart-v1"}}, hx: true, cookies: cookies})
+	if stale.Code != http.StatusNotFound {
+		t.Fatalf("remove with an old epoch status = %d, want 404", stale.Code)
+	}
+	if page := getWith(t, router, "/cart", cookies).Body.String(); !strings.Contains(page, "Widget") {
+		t.Fatalf("a remove from an older page deleted the line: %s", page)
+	}
+}
+
+func TestRemoveFormCarriesTheEpoch(t *testing.T) {
+	pool := openPool(t)
+	if pool == nil {
+		return
+	}
+	router := testRouter(pool)
+	added := postForm(t, router, "/cart/items", formCall{values: addValues("1", "1")})
+	cookies := added.Result().Cookies()
+	page := getWith(t, router, "/cart", cookies).Body.String()
+	if !strings.Contains(page, `name="epoch"`) || !strings.Contains(page, cartEpochValue) {
+		t.Fatalf("the cart page does not offer the epoch input: %s", page)
 	}
 }
