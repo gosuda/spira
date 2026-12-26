@@ -346,6 +346,19 @@ func TestPgvectorSearchRefusesBadRequests(t *testing.T) {
 	}
 }
 
+func TestPgvectorSearchRejectsNonFiniteThresholdsBeforeEmbedding(t *testing.T) {
+	embed := &countEmbed{vector: []float32{1, 0, 0}}
+	store := pgUnitStore(t, embed)
+	for _, threshold := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.01, 1.01} {
+		if _, err := store.Search(t.Context(), rag.Search{Query: "q", Threshold: threshold}); !errors.Is(err, rag.ErrInvalidRequest) {
+			t.Errorf("Search with threshold %v error = %v, want rag.invalid_request", threshold, err)
+		}
+		if embed.calls != 0 {
+			t.Errorf("Search with threshold %v called the embedder %d times, want 0", threshold, embed.calls)
+		}
+	}
+}
+
 func TestPgvectorSearchReportsEmbedFailures(t *testing.T) {
 	boom := pgUnitStore(t, &failEmbed{err: fmt.Errorf("pg_test: embed boom")})
 	if _, err := boom.Search(t.Context(), rag.Search{Query: "q"}); err == nil || !strings.Contains(err.Error(), "ai/rag: embed query: pg_test: embed boom") {

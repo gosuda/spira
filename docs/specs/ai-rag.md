@@ -168,6 +168,7 @@ func ReadJSON(r io.Reader, keys ...string) ([]Document, error)
 - `Search` on an empty store MUST return no document.
 - `Search` MUST refuse a negative `TopK`.
 - `Search` MUST refuse a threshold outside 0 to 1.
+- `Search` MUST refuse a NaN or infinite threshold before it embeds the query.
 - `Search` MUST refuse a zero query vector.
 - `Search` MUST refuse a query vector of other dimensions.
 - `Memory` MUST rank by cosine similarity.
@@ -197,6 +198,7 @@ func ReadJSON(r io.Reader, keys ...string) ([]Document, error)
 - `Pgvector` MUST run over `db.Pool`.
 - `Pgvector` MUST ship the table and HNSW index as a migration pair.
 - `Pgvector` MUST bind every filter value as a parameter.
+- `Pgvector` batches MUST be atomic: a failed `Add` or `Delete` MUST leave every row unchanged.
 - A JSON null metadata value MUST read back as NaN.
 - An empty `IN` or `NOT IN` list MUST bind no argument.
 - The pgvector store MUST run under `just engines` with a digest-pinned pgvector image.
@@ -412,6 +414,8 @@ func ReadJSON(r io.Reader, keys ...string) ([]Document, error)
 - `TestEnginePgvectorHostileValueLeavesTheTable` proves the hostile value and key keep the table.
 - `TestEnginePgvectorRefusesDimensionMismatch` proves the dimension refusal before any SQL.
 - `TestEnginePgvectorReplaceAndDelete` proves replacement, metadata round trip and deletion.
+- `TestMemorySearchRejectsNonFiniteThresholdsBeforeEmbedding` and `TestPgvectorSearchRejectsNonFiniteThresholdsBeforeEmbedding` prove that NaN, infinite and out-of-range thresholds are refused before embedding.
+- `TestEnginePgvectorFailedBatchRollsBackAddAndDelete` proves that a batch failing on its second row leaves the first row unchanged for `Add` and for `Delete`, and that the whole batch succeeds on retry.
 
 ## Not in scope
 
