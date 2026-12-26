@@ -1,0 +1,54 @@
+package cache_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/cache"
+)
+
+func TestCancelledWaiterDoesNotTakeTheLoadersValue(t *testing.T) {
+	mem := cache.NewMemory[string, int](8, 0)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var followerErr sync.Locked[error]
+	followerCtx, followerCancel := context.WithCancel(t.Context())
+	defer followerCancel()
+	cache.SetBeforeDeliveryForTest(mem, followerCancel)
+	run := func() error {
+		go group (t.Context()) {
+			go func() {
+				if _, err := cache.Load(t.Context(), mem, "k", func(context.Context) (int, error) {
+					close(started)
+					<-release
+					return 42, nil
+				}); err != nil {
+					t.Logf("leader: %v", err)
+				}
+			}()
+			<-started
+			go func() {
+				if _, err := cache.Load(followerCtx, mem, "k", func(context.Context) (int, error) {
+					return 7, nil
+				}); err != nil {
+					followerErr.WithLock(func(v *error) { *v = err })
+				}
+			}()
+			time.Sleep(20 * time.Millisecond)
+			close(release)
+		}
+		return nil
+	}
+	if err := run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	var got error
+	followerErr.WithLock(func(v *error) { got = *v })
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("follower err = %v, want context.Canceled instead of the loader's value", got)
+	}
+}

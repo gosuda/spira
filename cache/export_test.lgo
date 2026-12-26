@@ -35,3 +35,7 @@ func EntriesLenFloat(c *Memory[float64, int]) int {
 	})
 	return n
 }
+
+func SetBeforeDeliveryForTest[K comparable, V any](c *Memory[K, V], hook func()) {
+	c.beforeDelivery = hook
+}

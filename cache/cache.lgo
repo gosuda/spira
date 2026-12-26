@@ -10,9 +10,10 @@ import (
 )
 
 type Memory[K comparable, V any] struct {
-	ttl   time.Duration
-	store sync.Locked[store[K, V]]
-	Now   func() time.Time
+	ttl            time.Duration
+	store          sync.Locked[store[K, V]]
+	Now            func() time.Time
+	beforeDelivery (func())?
 }
 
 type store[K comparable, V any] struct {
@@ -138,6 +139,7 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 		var leader *flight[K, V]?
 		var ch chan outcome[V]
 		var out outcome[V]
+		var cancelled bool
 		c.store.WithLock(func(s *store[K, V]) {
 			el := s.element(k)
 			if el != nil {
@@ -155,10 +157,14 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 				fl.waiters = append(fl.waiters, ch)
 				return
 			}
+			if err := ctx.Err(); err != nil { out = outcome[V]{err: err}; cancelled = true; return }
 			fl := &flight[K, V]{}
 			s.flights[k] = fl
 			leader = fl
 		})
+		if cancelled {
+			return c.finish(out)
+		}
 		if out.ok {
 			return c.finish(out)
 		}
@@ -175,7 +181,8 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 func (c *Memory[K, V]) wait(ctx context.Context, ch chan outcome[V]) (outcome[V], bool) {
 	select {
 	case out := <-ch:
-		if err := ctx.Err(); out.restart && err != nil {
+		if hook := c.beforeDelivery; hook != nil { hook() }
+		if err := ctx.Err(); err != nil {
 			return outcome[V]{err: err}, false
 		}
 		return out, out.restart
