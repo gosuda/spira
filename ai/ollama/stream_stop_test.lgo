@@ -1,0 +1,34 @@
+package ollama_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestStreamStopsAfterADecodeError(t *testing.T) {
+	body := "{\"message\":{\"role\":\"assistant\",\"content\":\"before\"},\"done\":false}\n\n" +
+		"not json at all\n\n" +
+		"{\"message\":{\"role\":\"assistant\",\"content\":\"after\"},\"done\":true}\n\n"
+	srv := httptest.NewServer(serveBody(t, http.StatusOK, "application/x-ndjson", body))
+	t.Cleanup(srv.Close)
+
+	var faults, afterFault int
+	seen := false
+	for _, err := range testClient(srv).Stream(t.Context(), ask()) {
+		if err != nil {
+			faults++
+			seen = true
+			continue
+		}
+		if seen {
+			afterFault++
+		}
+	}
+	if faults != 1 {
+		t.Fatalf("faults = %d, want exactly one", faults)
+	}
+	if afterFault != 0 {
+		t.Fatalf("chunks after the fault = %d, want none", afterFault)
+	}
+}
