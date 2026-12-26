@@ -378,14 +378,16 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 	if c.isClosed() {
 		return 0, nil, ErrClosed.Err()
 	}
-	if c.stream != nil && ctx.Done() != nil {
-		if err := ctx.Err(); err != nil {
-			return 0, nil, err
-		}
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	_, hasDeadline := ctx.Deadline()
+	reportCtxErr := c.stream != nil || !hasDeadline
+	if reportCtxErr && ctx.Done() != nil {
 		defer c.joinStreamCancellation(ctx, &err)()
 	}
 	if err := c.readDeadline(ctx); err != nil {
-		if c.stream != nil && ctx.Err() != nil {
+		if reportCtxErr && ctx.Err() != nil {
 			return 0, nil, errors.Join(ctx.Err(), c.closeConn())
 		}
 		return 0, nil, err
@@ -394,10 +396,12 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 }
 
 func (c *Conn) nextMessage(ctx context.Context) (Kind, []byte, error) {
+	_, hasDeadline := ctx.Deadline()
+	reportCtxErr := c.stream != nil || !hasDeadline
 	for {
 		k, payload, err := c.engine.next()
 		if err != nil {
-			if c.stream != nil && ctx.Err() != nil {
+			if reportCtxErr && ctx.Err() != nil {
 				return 0, nil, errors.Join(ctx.Err(), c.closeConn())
 			}
 			return 0, nil, c.failClosed(ctx, err)
