@@ -197,7 +197,14 @@ func (p *Pgvector) insertRows(ctx context.Context, rows const []addRow) error {
 		}
 		return struct{}{}, nil
 	})
-	return err
+	return pgvectorTxError("add", err)
+}
+
+func pgvectorTxError(op string, err error) error {
+	if err == nil || errors.Is(err, ErrStoreFailed) {
+		return err
+	}
+	return ErrStoreFailed.Wrap(fmt.Errorf("ai/rag: pgvector %s transaction: %w", op, err))
 }
 
 func vectorText(vector const []float32) string {
@@ -304,7 +311,7 @@ func (p *Pgvector) Delete(ctx context.Context, ids const []string) error {
 		}
 		return struct{}{}, nil
 	})
-	return err
+	return pgvectorTxError("delete", err)
 }
 
 func (p *Pgvector) Search(ctx context.Context, q Search) ([]Document, error) {
