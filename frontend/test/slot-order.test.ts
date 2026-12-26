@@ -113,3 +113,23 @@ test("index visible slots once per batch with 128 pairs", () => {
 	expect(slotScans).toBeLessThanOrEqual(3);
 	expect(root.querySelector("template[data-spira-slot]")).toBeNull();
 });
+
+test("leave a detached fallback slot unwritten", async () => {
+	const root = document.createElement("div");
+	root.innerHTML = `<spira-slot id="${parent}"><spira-slot id="${child}">old</spira-slot></spira-slot><template data-spira-slot="${parent}">fresh</template><template data-spira-slot="${child}">rewritten</template>`;
+	const detachedChild = root.querySelector(`spira-slot[id="${child}"]`);
+	installSlotMover(root);
+	await vi.waitFor(() => {
+		expect(root.querySelector(`spira-slot[id="${parent}"]`)?.textContent).toBe(
+			"fresh",
+		);
+		expect(
+			root.querySelector(`template[data-spira-slot="${parent}"]`),
+		).toBeNull();
+	});
+	expect(detachedChild?.textContent).toBe("old");
+	expect(
+		root.querySelector(`template[data-spira-slot="${child}"]`),
+	).not.toBeNull();
+});
+
