@@ -99,8 +99,11 @@ func (t *Topic[T]) remove(s *sub[T]) {
 // order of live subscribers. It runs only when detached slots are at
 // least half the slice and at least compactMinDetached, so each
 // compaction is paid for by the removals that filled the slice.
+// scratch keeps the last written length so the tail to clear is the
+// one that holds stale pointers.
 func (set *subscriptionSet[T]) compactLocked() {
-	live := set.scratch[:0]
+	previous := set.scratch
+	live := previous[:0]
 	for _, s := range set.list {
 		if s.ch != nil {
 			live = append(live, s)
@@ -109,9 +112,8 @@ func (set *subscriptionSet[T]) compactLocked() {
 	copy(set.list[:len(live)], live)
 	clear(set.list[len(live):])
 	set.list = set.list[:len(live)]
-	set.scratch = live[:cap(live)]
-	clear(set.scratch)
-	set.scratch = set.scratch[:0]
+	clear(previous[len(live):])
+	set.scratch = previous[:len(live)]
 	set.detached = 0
 }
 
