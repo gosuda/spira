@@ -54,6 +54,36 @@ func TestHijackedReadCanceledWithoutDeadline(t *testing.T) {
 	}
 }
 
+func TestHijackedReadCanceledBeforeDeadline(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer func() {
+		if err := clientConn.Close(); err != nil {
+			t.Errorf("close clientConn: %v", err)
+		}
+	}()
+	conn := websocket.ServeHijacked(serverConn, bufio.NewReadWriter(bufio.NewReader(serverConn), bufio.NewWriter(serverConn)), "", 1024)
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close ws conn: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	err, gerr := cancelAfterDelay(ctx, conn, cancel)
+	elapsed := time.Since(start)
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Next error = %v, want context.Canceled", err)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("Next waited %v after early cancellation, want < 2s", elapsed)
+	}
+}
+
 func TestHijackedWritePreCanceledEmitsZeroBytes(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
 	defer func() {
@@ -70,7 +100,10 @@ func TestHijackedWritePreCanceledEmitsZeroBytes(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := conn.WriteText(ctx, []byte("should-not-send")); !errors.Is(err, context.Canceled) {
+	err := runCancellationDuringSetup(conn, ctx, func(actx context.Context) error {
+		return conn.WriteText(actx, []byte("should-not-send"))
+	})
+	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("WriteText error = %v, want context.Canceled", err)
 	}
 	if err := clientConn.SetReadDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {

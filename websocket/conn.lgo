@@ -378,16 +378,23 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 	if c.isClosed() {
 		return 0, nil, ErrClosed.Err()
 	}
-	if err := ctx.Err(); err != nil {
-		return 0, nil, err
-	}
-	_, hasDeadline := ctx.Deadline()
-	reportCtxErr := c.stream != nil || !hasDeadline
-	if reportCtxErr && ctx.Done() != nil {
-		defer c.joinStreamCancellation(ctx, &err)()
+	if ctx.Done() != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return 0, nil, cerr
+		}
+		if c.stream != nil {
+			defer c.joinStreamCancellation(ctx, &err)()
+		} else {
+			if err := c.readDeadline(ctx); err != nil {
+				return 0, nil, err
+			}
+			stop, fired := c.interruptConnRead(ctx)
+			defer stop()
+			return c.nextHijacked(ctx, fired)
+		}
 	}
 	if err := c.readDeadline(ctx); err != nil {
-		if reportCtxErr && ctx.Err() != nil {
+		if c.stream != nil && ctx.Err() != nil {
 			return 0, nil, errors.Join(ctx.Err(), c.closeConn())
 		}
 		return 0, nil, err
@@ -395,13 +402,19 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 	return c.nextMessage(ctx)
 }
 
+func (c *Conn) nextHijacked(ctx context.Context, fired func() bool) (Kind, []byte, error) {
+	k, payload, err := c.nextMessage(ctx)
+	if err != nil && fired() && ctx.Err() != nil {
+		return 0, nil, errors.Join(ctx.Err(), c.closeConn())
+	}
+	return k, payload, err
+}
+
 func (c *Conn) nextMessage(ctx context.Context) (Kind, []byte, error) {
-	_, hasDeadline := ctx.Deadline()
-	reportCtxErr := c.stream != nil || !hasDeadline
 	for {
 		k, payload, err := c.engine.next()
 		if err != nil {
-			if reportCtxErr && ctx.Err() != nil {
+			if c.stream != nil && ctx.Err() != nil {
 				return 0, nil, errors.Join(ctx.Err(), c.closeConn())
 			}
 			return 0, nil, c.failClosed(ctx, err)
@@ -411,9 +424,6 @@ func (c *Conn) nextMessage(ctx context.Context) (Kind, []byte, error) {
 		}
 		done, kind, perr := c.dispatch(ctx, k, payload)
 		if perr != nil {
-			if reportCtxErr && ctx.Err() != nil {
-				return 0, nil, errors.Join(ctx.Err(), perr, c.closeConn())
-			}
 			return 0, nil, perr
 		}
 		if done {
@@ -527,24 +537,85 @@ func (c *Conn) sendControl(ctx context.Context, opcode uint8, payload []byte) er
 }
 
 func (c *Conn) sendFrame(ctx context.Context, opcode uint8, payload []byte) (err error) {
-	if c.stream != nil && ctx.Done() != nil {
-		if err := ctx.Err(); err != nil {
-			return err
+	if ctx.Done() != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
 		}
-		defer c.joinStreamCancellation(ctx, &err)()
+		if c.stream != nil {
+			defer c.joinStreamCancellation(ctx, &err)()
+		}
 	}
 	var werr error
+	interrupted := false
 	c.writes.WithLock(func(frame *frameWriter) {
+		if cerr := ctx.Err(); cerr != nil {
+			werr = cerr
+			return
+		}
+		var stop func()
+		var fired func() bool
 		werr = c.writeDeadline(ctx)
+		if c.stream == nil && ctx.Done() != nil {
+			stop, fired = c.interruptConnWrite(ctx)
+		}
 		if werr == nil {
 			out := appendHeader(frame.header[:0], header{fin: true, opcode: opcode, length: int64(len(payload))})
 			werr = c.writeLocked(out, payload)
 		}
+		if stop != nil {
+			stop()
+			interrupted = fired()
+		}
 	})
-	if werr != nil && c.stream != nil && ctx.Err() != nil {
+	if werr != nil && (c.stream != nil || interrupted) && ctx.Err() != nil {
+		if c.stream == nil {
+			return errors.Join(ctx.Err(), c.closeConn())
+		}
 		return ctx.Err()
 	}
 	return closedErr(werr)
+}
+
+func (c *Conn) interruptConnRead(ctx context.Context) (func(), func() bool) {
+	return c.interruptConnDeadline(ctx, true)
+}
+
+func (c *Conn) interruptConnWrite(ctx context.Context) (func(), func() bool) {
+	return c.interruptConnDeadline(ctx, false)
+}
+
+func (c *Conn) interruptConnDeadline(ctx context.Context, isRead bool) (func(), func() bool) {
+	var cleanup stdsync.WaitGroup
+	var fired sync.Locked[bool]
+	cleanup.Add(1)
+	stop := context.AfterFunc(ctx, func() {
+		defer cleanup.Done()
+		fired.WithLock(func(f *bool) { *f = true })
+		past := time.Now().Add(-time.Second)
+		var derr error
+		if isRead {
+			derr = c.conn.SetReadDeadline(past)
+		} else {
+			derr = c.conn.SetWriteDeadline(past)
+		}
+		if derr != nil && !errors.Is(derr, net.ErrClosed) {
+			if cerr := c.closeConn(); cerr != nil {
+				return
+			}
+		}
+	})
+	wait := func() {
+		if stop() {
+			cleanup.Done()
+		}
+		cleanup.Wait()
+	}
+	didFire := func() bool {
+		out := false
+		fired.WithLock(func(f *bool) { out = *f })
+		return out
+	}
+	return wait, didFire
 }
 
 func (c *Conn) joinStreamCancellation(ctx context.Context, operationErr *error) func() {
