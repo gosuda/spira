@@ -11,7 +11,7 @@ import (
 	"github.com/gosuda/spira/web"
 )
 
-const wantCSP = "default-src 'self'; script-src 'self' 'nonce-%s'; style-src 'self'; " +
+const wantCSP = "default-src 'self'; script-src 'self' 'nonce-%s' 'wasm-unsafe-eval'; style-src 'self'; " +
 	"img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; " +
 	"base-uri 'self'; form-action 'self'"
 

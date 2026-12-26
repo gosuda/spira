@@ -459,3 +459,68 @@ func TestEngineCheckReversibleMSSQLSystemNamedForeignKey(t *testing.T) {
 	}
 	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, renamedExplicit), "0003_fk_named_wrong")
 }
+
+func TestEngineCheckReversibleMSSQLDisabledForeignKeyRebuild(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	disabledRebuild := []migrate.Step{
+		{
+			Name: "0001_fk_dis_parent",
+			Up:   "CREATE TABLE rev_fk_dis_parent (id BIGINT PRIMARY KEY)",
+			Down: "DROP TABLE rev_fk_dis_parent",
+		},
+		{
+			Name: "0002_fk_dis_child",
+			Up:   "CREATE TABLE rev_fk_dis_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL, FOREIGN KEY (parent_id) REFERENCES rev_fk_dis_parent(id))",
+			Down: "DROP TABLE rev_fk_dis_child",
+		},
+		{
+			Name: "0003_fk_dis_rebuild",
+			Up:   "ALTER TABLE rev_fk_dis_child ADD note NVARCHAR(40) NULL",
+			Down: "EXEC('DROP TABLE rev_fk_dis_child; CREATE TABLE rev_fk_dis_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL, FOREIGN KEY (parent_id) REFERENCES rev_fk_dis_parent(id)); ALTER TABLE rev_fk_dis_child NOCHECK CONSTRAINT ALL')",
+		},
+	}
+	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, disabledRebuild), "0003_fk_dis_rebuild")
+}
+
+func TestEngineCheckReversiblePostgresDropAndRestoreColumn(t *testing.T) {
+	pool := engineScratchPool(t, "pgx", "SPIRA_TEST_POSTGRES_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	dropRestore := []migrate.Step{
+		{
+			Name: "0001_col_gap_base",
+			Up:   "CREATE TABLE rev_col_gap (id BIGINT PRIMARY KEY, note TEXT)",
+			Down: "DROP TABLE rev_col_gap",
+		},
+		{
+			Name: "0002_col_gap_drop_restore",
+			Up:   "ALTER TABLE rev_col_gap DROP COLUMN note",
+			Down: "ALTER TABLE rev_col_gap ADD COLUMN note TEXT",
+		},
+	}
+	if err := migrate.CheckReversible(ctx, pool, dropRestore); err != nil {
+		t.Fatalf("CheckReversible(drop and restore trailing column) = %v", err)
+		return
+	}
+	swappedOrder := []migrate.Step{
+		{
+			Name: "0001_col_order_base",
+			Up:   "CREATE TABLE rev_col_order (id BIGINT PRIMARY KEY, a TEXT, b TEXT)",
+			Down: "DROP TABLE rev_col_order",
+		},
+		{
+			Name: "0002_col_order_swap",
+			Up:   "ALTER TABLE rev_col_order DROP COLUMN a, DROP COLUMN b",
+			Down: "ALTER TABLE rev_col_order ADD COLUMN b TEXT, ADD COLUMN a TEXT",
+		},
+	}
+	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, swappedOrder), "0002_col_order_swap")
+}
