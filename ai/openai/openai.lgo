@@ -49,7 +49,7 @@ func (c *Client) Chat(ctx context.Context, req ai.Request) (ai.Reply, error) {
 	if err != nil {
 		return ai.Reply{}, ErrInvalidRequest.Wrap(err)
 	}
-	out, err := send[chatResponse](ctx, c, exchange{path: "/chat/completions", payload: payload, limit: replyLimit})
+	out, err := send[chatResponse](ctx, c, exchange{path: "/chat/completions", payload: payload, limit: replyLimit}, nil)
 	if err != nil {
 		return ai.Reply{}, err
 	}
@@ -161,13 +161,21 @@ func (c *Client) Embed(ctx context.Context, texts const []string) ([][]float32, 
 		return nil, ErrInvalidRequest.Wrap(fmt.Errorf("encode request: %w", err))
 	}
 	limit := replyLimit + int64(len(texts))*embedVectorLimit
-	out, err := send[embedResponse](ctx, c, exchange{path: "/embeddings", payload: payload, limit: limit})
+	var vectors [][]float32
+	validate := func(out embedResponse) error {
+		found, verr := out.vectors()
+		if verr != nil {
+			return ErrProviderError.Wrap(verr)
+		}
+		if len(found) != len(texts) {
+			return ErrProviderError.Wrap(fmt.Errorf("embedding response returned %d vectors for %d inputs", len(found), len(texts)))
+		}
+		vectors = found
+		return nil
+	}
+	_, err = send[embedResponse](ctx, c, exchange{path: "/embeddings", payload: payload, limit: limit}, validate)
 	if err != nil {
 		return nil, err
-	}
-	vectors, verr := out.vectors()
-	if verr != nil {
-		return nil, ErrProviderError.Wrap(verr)
 	}
 	return vectors, nil
 }
@@ -188,11 +196,16 @@ type exchange struct {
 	limit   int64
 }
 
-func send[T any](ctx context.Context, c *Client, x exchange) (T, error) {
+func send[T any](ctx context.Context, c *Client, x exchange, validate func(T) error) (T, error) {
 	var zero T
 	return resilience.Do[T](ctx, c.Policy, func(actx context.Context) (T, error) {
 		value, err := post[T](actx, c, x)
 		if err == nil {
+			if validate != nil {
+				if verr := validate(value); verr != nil {
+					return zero, verr
+				}
+			}
 			return value, nil
 		}
 		if callerFault(err) || errors.Is(err, ErrProviderTooLarge) || errors.Is(err, ErrInvalidRequest) {
