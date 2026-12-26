@@ -490,7 +490,6 @@ func TestEmbeddingsReturnVectorsInInputOrder(t *testing.T) {
 
 func TestEmbeddingShortBatchRetriesTheProviderAnswer(t *testing.T) {
 	rec := &recorder{}
-	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
 		if err != nil {
@@ -499,7 +498,7 @@ func TestEmbeddingShortBatchRetriesTheProviderAnswer(t *testing.T) {
 		rec.add(r, string(raw))
 		w.Header().Set("Content-Type", "application/json")
 		body := embeddingBody
-		if calls.Add(1) == 1 {
+		if rec.count() == 1 {
 			body = `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1,2,3]}]}`
 		}
 		if _, err := io.WriteString(w, body); err != nil {
