@@ -2,6 +2,9 @@ package anthropic
 
 import (
 	"errors"
+	"time"
+
+	"github.com/gosuda/spira/resilience"
 )
 
 func FaultDetail(err error) (status int, errType string, length int, ok bool) {
@@ -17,4 +20,8 @@ func FaultDetail(err error) (status int, errType string, length int, ok bool) {
 
 func IsStall(err error) bool {
 	return isStall(err)
+}
+
+func RetryBackoffForTest(r resilience.Retry, retries int) time.Duration {
+	return retryBackoff(r, retries)
 }
