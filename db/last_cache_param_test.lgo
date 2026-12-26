@@ -1,0 +1,25 @@
+package db_test
+
+import (
+	"testing"
+
+	"github.com/gosuda/spira/db"
+)
+
+func TestLastCacheParameterDecidesSharing(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		dsn         string
+		wantPrivate bool
+	}{
+		{"private then shared", "file:last-a?mode=memory&cache=private&cache=shared", false},
+		{"shared then private", "file:last-b?mode=memory&cache=shared&cache=private", true},
+		{"shared alone", "file:last-c?mode=memory&cache=shared", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := db.PrivateMemoryForTest(tc.dsn); got != tc.wantPrivate {
+				t.Fatalf("private classification for %q = %v, want %v", tc.dsn, got, tc.wantPrivate)
+			}
+		})
+	}
+}

@@ -30,3 +30,8 @@ func ParseMySQLPrefixForTest(text string) (int, bool) {
 func ConstraintViolationForTest(d Dialect, err error) bool {
 	return isConstraintViolation(d, err)
 }
+
+// PrivateMemoryForTest is the seam for the URI classification.
+func PrivateMemoryForTest(dsn string) bool {
+	return isPrivateMemorySQLite(SQLite{}, dsn)
+}

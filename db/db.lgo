@@ -195,7 +195,11 @@ func isPrivateMemorySQLite(d Dialect, dsn string) bool {
 	if err != nil {
 		return true
 	}
-	return params.Get("cache") != "shared"
+	cache, ok := params["cache"]
+	if !ok || len(cache) == 0 {
+		return true
+	}
+	return cache[len(cache)-1] != "shared"
 }
 
 func applyPoolLimits(handle *sql.DB, opts PoolOptions) {
