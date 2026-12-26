@@ -67,3 +67,11 @@ func DrainAfterEmpty(ctx context.Context, q *Queue[int], items chan int) error {
 	}
 	return q.drain(ctx, items)
 }
+
+func QueueHasRetainedRun[T any](q *Queue[T]) bool {
+	retained := false
+	q.life.WithLock(func(l *queueLife[T]) {
+		retained = l.run != nil
+	})
+	return retained
+}

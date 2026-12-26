@@ -12,18 +12,19 @@ import (
 type queueRun[T any] struct {
 	items      chan T
 	stop       chan struct{}
-	join       *joinState
 	cancel     context.CancelFunc
 	joinCancel context.CancelFunc
 }
 
 type queueLife[T any] struct {
-	started  bool
-	stopped  bool
-	stopping bool
-	open     bool
-	run      *queueRun[T]?
-	sending  int64
+	started     bool
+	stopped     bool
+	stopping    bool
+	open        bool
+	workersDone bool
+	run         *queueRun[T]?
+	join        *joinState?
+	sending     int64
 }
 
 type Queue[T any] struct {
@@ -68,16 +69,11 @@ func (q *Queue[T]) Start(ctx context.Context) error {
 				return q.worker(gctx, items, stop)
 			})
 		}
-		context.AfterFunc(joinCtx, func() {
-			js.err.WithLock(func(e *error) {
-				*e = g.Wait()
-			})
-			close(js.done)
-		})
+		q.watchWorkers(joinCtx, g, js)
+		l.join = js
 		l.run = &queueRun[T]{
 			items:      items,
 			stop:       stop,
-			join:       js,
 			cancel:     cancel,
 			joinCancel: joinCancel,
 		}
@@ -89,23 +85,45 @@ func (q *Queue[T]) Start(ctx context.Context) error {
 	return nil
 }
 
-func (q *Queue[T]) takeRun() (*queueRun[T]?, bool) {
+func (q *Queue[T]) watchWorkers(joinCtx context.Context, g *rt.Group, js *joinState) {
+	context.AfterFunc(joinCtx, func() {
+		waitErr := g.Wait()
+		js.err.WithLock(func(e *error) {
+			*e = waitErr
+		})
+		q.finishWorkers()
+		close(js.done)
+	})
+}
+
+func (q *Queue[T]) finishWorkers() {
+	q.life.WithLock(func(l *queueLife[T]) {
+		l.workersDone = true
+		if l.sending == 0 {
+			l.run = nil
+		}
+	})
+}
+
+func (q *Queue[T]) takeRun() (*queueRun[T]?, *joinState?, bool) {
 	var r *queueRun[T]?
+	var js *joinState?
 	owner := false
 	q.life.WithLock(func(l *queueLife[T]) {
 		l.stopped = true
-		if l.run == nil {
+		js = l.join
+		if js == nil {
 			return
 		}
-		r = l.run
 		if !l.stopping {
 			l.stopping = true
 			l.started = false
 			l.open = false
+			r = l.run
 			owner = true
 		}
 	})
-	return r, owner
+	return r, js, owner
 }
 
 func (q *Queue[T]) beginSend() *queueRun[T]? {
@@ -120,11 +138,11 @@ func (q *Queue[T]) beginSend() *queueRun[T]? {
 }
 
 func (q *Queue[T]) Stop(ctx context.Context) error {
-	run, owner := q.takeRun()
-	if run == nil {
+	run, js, owner := q.takeRun()
+	if js == nil {
 		return nil
 	}
-	if owner {
+	if owner && run != nil {
 		close(run.stop)
 		run.joinCancel()
 		defer run.cancel()
@@ -132,10 +150,10 @@ func (q *Queue[T]) Stop(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-run.join.done:
+	case <-js.done:
 	}
 	var err error
-	run.join.err.WithLock(func(e *error) {
+	js.err.WithLock(func(e *error) {
 		err = *e
 	})
 	return err
@@ -150,6 +168,9 @@ func (q *Queue[T]) Enqueue(ctx context.Context, item T) error {
 		wake := false
 		q.life.WithLock(func(l *queueLife[T]) {
 			l.sending--
+			if l.workersDone && l.sending == 0 {
+				l.run = nil
+			}
 			wake = l.stopped && l.sending == 0
 		})
 		if wake {
