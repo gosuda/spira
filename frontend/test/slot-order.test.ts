@@ -132,4 +132,3 @@ test("leave a detached fallback slot unwritten", async () => {
 		root.querySelector(`template[data-spira-slot="${child}"]`),
 	).not.toBeNull();
 });
-
