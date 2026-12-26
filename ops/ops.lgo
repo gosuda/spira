@@ -64,6 +64,7 @@ func checksResponse(ctx *web.Context, o Options) web.Reply {
 		}
 		if budget.Err() != nil {
 			wrapped := ErrCheckFailed.Wrap(budget.Err())
+			slog.Error("ops: check failed", "check", name, "error", wrapped)
 			statuses = append(statuses, checkStatus{Name: name, Status: "fail", Error: fault.Public(wrapped).Message})
 			continue
 		}

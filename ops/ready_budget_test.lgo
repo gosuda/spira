@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,13 +29,14 @@ func (r *recorder) names() []string {
 	return out
 }
 
-func readinessWith(t *testing.T, parent context.Context, checks map[string]func(context.Context) error) *httptest.ResponseRecorder {
+func readinessWith(t *testing.T, parent context.Context, report time.Duration, checks map[string]func(context.Context) error) *httptest.ResponseRecorder {
 	t.Helper()
 	r := web.NewRouter()
 	ops.Mount(r, tokenGuard(), ops.Options{
 		Checks:        checks,
 		Registry:      meter.NewRegistry(),
 		CheckTimeout: 50 * time.Millisecond,
+		ReportTimeout: report,
 	})
 	req := httptest.NewRequest("GET", "/ops/ready", nil).WithContext(parent)
 	req.Header.Set("Authorization", "Bearer "+opsToken)
@@ -68,7 +70,7 @@ func TestReadinessStartsNoCheckAfterItsBudget(t *testing.T) {
 	}
 	parent, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	resp := readinessWith(t, parent, checks)
+	resp := readinessWith(t, parent, time.Minute, checks)
 	if resp.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", resp.Code)
 	}
@@ -85,12 +87,55 @@ func TestReadinessReportsChecksInNameOrder(t *testing.T) {
 		"alpha": passing(rec, "alpha"),
 		"mike":  passing(rec, "mike"),
 	}
-	resp := readinessWith(t, t.Context(), checks)
+	resp := readinessWith(t, t.Context(), time.Minute, checks)
 	if resp.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.Code)
 	}
 	got := rec.names()
 	if len(got) != 3 || got[0] != "alpha" || got[1] != "mike" || got[2] != "zulu" {
 		t.Fatalf("admission order = %v, want alphabetical", got)
+	}
+}
+
+func TestReadinessHonoursTheReportTimeout(t *testing.T) {
+	rec := &recorder{}
+	checks := map[string]func(context.Context) error{
+		"alpha": blocking(rec, "alpha"),
+		"beta":  blocking(rec, "beta"),
+		"gamma": passing(rec, "gamma"),
+		"delta": passing(rec, "delta"),
+	}
+	resp := readinessWith(t, t.Context(), 20*time.Millisecond, checks)
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.Code)
+	}
+	got := rec.names()
+	if len(got) != 1 || got[0] != "alpha" {
+		t.Fatalf("checks started = %d %v, want only %q started before the report deadline", len(got), got, "alpha")
+	}
+	body := resp.Body.String()
+	want := []string{"alpha", "beta", "delta", "gamma"}
+	at := make([]int, len(want))
+	for i, name := range want {
+		at[i] = strings.Index(body, `"`+name+`"`)
+		if at[i] < 0 {
+			at[i] = strings.Index(body, name)
+		}
+		if at[i] < 0 {
+			t.Fatalf("report %q missing entry for %q", body, name)
+		}
+		if i > 0 && at[i] <= at[i-1] {
+			t.Fatalf("report entries in %q are not in name order %v", body, want)
+		}
+	}
+	for i, name := range want[2:] {
+		start := at[i+2]
+		end := len(body)
+		if i+3 < len(at) {
+			end = at[i+3]
+		}
+		if entry := body[start:end]; !strings.Contains(entry, "fail") {
+			t.Fatalf("report entry for %q = %q, want it marked fail (report %q)", name, entry, body)
+		}
 	}
 }
