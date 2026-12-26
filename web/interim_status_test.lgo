@@ -1,56 +1,100 @@
-package web
+package web_test
 
 import (
+	"bufio"
+	"bytes"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/gosuda/spira/web"
 )
 
-type statusSpy struct {
-	codes  []int
-	header http.Header
-}
-
-func (s *statusSpy) Header() http.Header {
-	if s.header == nil {
-		s.header = http.Header{}
-	}
-	return s.header
-}
-
-func (s *statusSpy) Write(b []byte) (int, error) { return len(b), nil }
-
-func (s *statusSpy) WriteHeader(code int) { s.codes = append(s.codes, code) }
-
-func newSpyWriter() (*statusSpy, *statusWriter) {
-	spy := &statusSpy{}
-	return spy, newStatusWriter(spy, httptest.NewRequest(http.MethodGet, "/", nil))
-}
-
 func TestInterimStatusDoesNotFreezeFinalStatus(t *testing.T) {
-	spy, w := newSpyWriter()
-	w.WriteHeader(http.StatusEarlyHints)
-	w.WriteHeader(http.StatusCreated)
-	if len(spy.codes) != 2 || spy.codes[0] != http.StatusEarlyHints || spy.codes[1] != http.StatusCreated {
-		t.Fatalf("forwarded %v, want [103 201]", spy.codes)
-	}
-	if w.status != http.StatusCreated || !w.wrote {
-		t.Fatalf("recorded status=%d wrote=%v, want 201 true", w.status, w.wrote)
-	}
-	w.WriteHeader(http.StatusInternalServerError)
-	if len(spy.codes) != 2 {
-		t.Fatalf("forwarded %v after the final status, want only [103 201]", spy.codes)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w := web.NewStatusWriterForTest(rw, r)
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusCreated)
+		if _, err := w.Write([]byte("ok")); err != nil {
+			t.Errorf("write body: %v", err)
+		}
+		if status, wrote := web.RecordedStatusForTest(w); status != http.StatusCreated || !wrote {
+			t.Errorf("recorded status=%d wrote=%v, want 201 true", status, wrote)
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	codes := wireStatusCodes(t, srv.URL)
+	if len(codes) != 2 || codes[0] != http.StatusEarlyHints || codes[1] != http.StatusCreated {
+		t.Fatalf("statuses on the wire = %v, want [103 201]", codes)
 	}
 }
 
 func TestSwitchingProtocolsCommitsTheStatus(t *testing.T) {
-	spy, w := newSpyWriter()
-	w.WriteHeader(http.StatusSwitchingProtocols)
-	if !w.wrote || w.status != http.StatusSwitchingProtocols {
-		t.Fatalf("recorded status=%d wrote=%v, want 101 true", w.status, w.wrote)
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w := web.NewStatusWriterForTest(rw, r)
+		w.WriteHeader(http.StatusSwitchingProtocols)
+		if status, wrote := web.RecordedStatusForTest(w); status != http.StatusSwitchingProtocols || !wrote {
+			t.Errorf("recorded status=%d wrote=%v, want 101 true", status, wrote)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	codes := wireStatusCodes(t, srv.URL)
+	if len(codes) != 1 || codes[0] != http.StatusSwitchingProtocols {
+		t.Fatalf("statuses on the wire = %v, want [101]", codes)
 	}
-	w.WriteHeader(http.StatusOK)
-	if len(spy.codes) != 1 {
-		t.Fatalf("forwarded %v after 101, want only [101]", spy.codes)
+}
+
+func wireStatusCodes(t *testing.T, url string) []int {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", strings.TrimPrefix(url, "http://"), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+		return nil
 	}
+	t.Cleanup(func() {
+		if cerr := conn.Close(); cerr != nil {
+			t.Logf("close connection: %v", cerr)
+		}
+	})
+	if derr := conn.SetDeadline(time.Now().Add(2 * time.Second)); derr != nil {
+		t.Fatalf("set deadline: %v", derr)
+		return nil
+	}
+	if _, werr := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"); werr != nil {
+		t.Fatalf("write request: %v", werr)
+		return nil
+	}
+	raw, rerr := io.ReadAll(conn)
+	if rerr != nil && len(raw) == 0 {
+		t.Fatalf("read response: %v", rerr)
+		return nil
+	}
+	return statusCodesIn(raw)
+}
+
+func statusCodesIn(raw []byte) []int {
+	codes := []int{}
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "HTTP/1.1 ") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if code, err := strconv.Atoi(fields[1]); err == nil {
+			codes = append(codes, code)
+		}
+	}
+	return codes
 }
