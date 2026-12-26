@@ -109,9 +109,11 @@ sql-check:
 web:
     cd frontend/test/fixtures/wasm/ticker && GOOS=js GOARCH=wasm logos build -o ../ticker.wasm ./
     cp "{{logos_root}}/lib/wasm/wasm_exec.js" frontend/test/fixtures/wasm/wasm_exec.js
+    cd example/shop/catalog/islands/ticker && GOOS=js GOARCH=wasm logos build -o ../ticker.wasm ./
     pnpm --dir frontend install --frozen-lockfile
     pnpm --dir frontend run check
     pnpm --dir frontend run build
+    mkdir -p frontend/dist/islands && cp example/shop/catalog/islands/ticker.wasm frontend/dist/islands/ticker.wasm && cp "{{logos_root}}/lib/wasm/wasm_exec.js" frontend/dist/islands/wasm_exec.js
 
 e2e:
     #!/usr/bin/env bash
@@ -127,7 +129,11 @@ e2e:
         SPIRA_E2E_DIR="$(cd -- "$SPIRA_E2E_DIR" && pwd -P)"
     fi
     pnpm --dir frontend install --frozen-lockfile
+    (cd example/shop/catalog/islands/ticker && GOOS=js GOARCH=wasm logos build -o ../ticker.wasm ./)
     pnpm --dir frontend run build --outDir "$SPIRA_E2E_DIR/frontend/dist"
+    mkdir -p "$SPIRA_E2E_DIR/frontend/dist/islands"
+    cp example/shop/catalog/islands/ticker.wasm "$SPIRA_E2E_DIR/frontend/dist/islands/ticker.wasm"
+    cp "{{logos_root}}/lib/wasm/wasm_exec.js" "$SPIRA_E2E_DIR/frontend/dist/islands/wasm_exec.js"
     logos build -o "$SPIRA_E2E_DIR/shop" ./example/shop
     pnpm --dir frontend exec playwright install --only-shell chromium
     pnpm --dir frontend exec playwright test

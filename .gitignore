@@ -191,3 +191,4 @@ Thumbs.db
 .outline/
 .references/
 frontend/dist/
+example/shop/catalog/islands/ticker.wasm

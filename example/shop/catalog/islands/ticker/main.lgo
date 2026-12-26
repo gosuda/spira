@@ -1,0 +1,26 @@
+//go:build js && wasm
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"syscall/js"
+)
+
+func main() {
+	contract := js.Global().Get("__spiraIsland")
+	hostID := contract.Get("hostId").String()
+	text := "ticker: no props"
+	var props struct {
+		Ticks int64 `json:"ticks"`
+	}
+	if err := json.Unmarshal([]byte(contract.Get("props").String()), &props); err == nil {
+		text = "ticks:" + strconv.FormatInt(props.Ticks, 10)
+	}
+	if host := js.Global().Get("document").Call("getElementById", hostID); !host.IsNull() && !host.IsUndefined() {
+		host.Set("textContent", text)
+	}
+	<-context.Background().Done()
+}
