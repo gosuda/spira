@@ -15,7 +15,7 @@ func TestFailedAssemblyLeavesNoDatabaseBehind(t *testing.T) {
 		t.Run(fmt.Sprintf("round-%d", round), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
-			dsn := fmt.Sprintf("file:shop93a-%d?mode=memory&cache=shared", time.Now().UnixNano())
+			dsn := fmt.Sprintf("file:shop93a-%d-%d?mode=memory&cache=shared", time.Now().UnixNano(), round)
 
 			settings := shopmain.Settings{Addr: "not-an-address", DSN: dsn, ViteOrigin: "http://127.0.0.1:5173", PublicURL: "http://127.0.0.1:8080"}
 			_, assembleErr := shopmain.AssembleForTest(ctx, settings, nil)
@@ -24,9 +24,67 @@ func TestFailedAssemblyLeavesNoDatabaseBehind(t *testing.T) {
 			}
 
 			probe := openMemoryPool(t, dsn)
-			if _, err := db.Exec(ctx, probe, "CREATE TABLE orders (id INTEGER)"); err != nil {
-				t.Fatalf("the failed assembly left its database alive: %v", err)
+			if tableExists(t, ctx, probe, "orders") {
+				t.Fatal("the failed assembly left its database alive: orders is still there")
 			}
 		})
+	}
+}
+
+func openMemoryPool(t *testing.T, dsn string) *db.Pool {
+	t.Helper()
+	pool, err := db.OpenSQLiteImmediate(dsn)
+	if err != nil {
+		t.Fatalf("open pool: %v", err)
+		return &db.Pool{}
+	}
+	if pool == nil {
+		t.Fatal("open pool returned no pool")
+		return &db.Pool{}
+	}
+	return pool
+}
+
+func createTable(t *testing.T, ctx context.Context, pool *db.Pool, definition string) {
+	t.Helper()
+	rows, err := pool.QueryContext(ctx, "CREATE TABLE "+definition)
+	if err != nil {
+		t.Fatalf("seed table: %v", err)
+		return
+	}
+	if rows == nil {
+		t.Fatal("seed table returned no rows")
+		return
+	}
+	if cerr := rows.Close(); cerr != nil {
+		t.Logf("close seed rows: %v", cerr)
+	}
+}
+
+func tableExists(t *testing.T, ctx context.Context, pool *db.Pool, name string) bool {
+	t.Helper()
+	rows, err := pool.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type='table' AND name=?", name)
+	if err != nil {
+		t.Fatalf("read schema: %v", err)
+		return false
+	}
+	if rows == nil {
+		t.Fatal("read schema returned no rows")
+		return false
+	}
+	defer func() {
+		if cerr := rows.Close(); cerr != nil {
+			t.Logf("close schema rows: %v", cerr)
+		}
+	}()
+	return rows.Next()
+}
+
+func stopPool(t *testing.T, pool *db.Pool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.Stop(ctx); err != nil {
+		t.Fatalf("stop pool: %v", err)
 	}
 }

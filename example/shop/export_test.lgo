@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"time"
 
 	"github.com/gosuda/spira/admin"
 	"github.com/gosuda/spira/ai/rag"
@@ -22,19 +20,6 @@ func AssembleForTest(ctx context.Context, settings Settings, service *admin.Serv
 
 func BuildRouterForTest(ctx context.Context, pool *db.Pool, assets *asset.Manifest, tags view.Node) (*web.Router, *job.Scheduler, error) {
 	return buildRouter(ctx, shopParts{pool: pool, assets: assets, tags: tags, dev: true})
-}
-
-func SetupShopPoolForTest(ctx context.Context, dsn string) error {
-	pool, err := openShopPool(ctx, dsn)
-	if err != nil {
-		return err
-	}
-	if pool == nil {
-		return errors.New("shop: open pool: no pool")
-	}
-	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return pool.Stop(stopCtx)
 }
 
 func LoadShopSettingsForTest(source config.Source) (Settings, error) {
