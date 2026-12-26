@@ -58,6 +58,8 @@ func TestSharedMemoryAndFileKeepConcurrentConnections(t *testing.T) {
 		dsn  string
 	}{
 		{name: "shared_memory", dsn: sharedDSN},
+		{name: "shared_memory_literal", dsn: "file::memory:?cache=shared"},
+		{name: "shared_memory_escaped", dsn: "file:%3Amemory%3A?cache=shared"},
 		{name: "file", dsn: fileDSN},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
