@@ -952,15 +952,13 @@ func TestOnTimeHeadersSurviveTimerReleasedDuringFetchPause(t *testing.T) {
 	t.Cleanup(up.Close)
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
-	restore := gateway.SetAfterHeaderRecordedForTest(func() {
+	gw := servePausedGateway(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 300 * time.Millisecond}, func() {
 		select {
 		case entered <- struct{}{}:
 		default:
 		}
 		<-release
 	})
-	t.Cleanup(restore)
-	gw := serveGateway(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 300 * time.Millisecond})
 	t.Cleanup(func() { guardClose(release) })
 	fetched := make(chan fetchResult, 1)
 	g, _ := rt.NewGroup(t.Context(), 1)
