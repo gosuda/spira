@@ -1022,3 +1022,27 @@ func TestLaterInGroupOrFallbackInsideRawTextIsRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckSlotsRejectsRawTextWithoutResolving(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		resolved := false
+		later := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+			resolved = true
+			return view.T("row"), nil
+		}}
+		node := view.El(parent, later)
+		err := view.CheckSlots(node)
+		if err == nil {
+			t.Fatalf("CheckSlots of Later inside <%s> returned no error", parent)
+			return
+		}
+		if !strings.Contains(err.Error(), parent) {
+			t.Fatalf("CheckSlots of Later inside <%s>: error %q, want it to contain %q", parent, err.Error(), parent)
+			return
+		}
+		if resolved {
+			t.Fatalf("CheckSlots of Later inside <%s> resolved the Later", parent)
+			return
+		}
+	}
+}
