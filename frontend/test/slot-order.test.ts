@@ -132,3 +132,22 @@ test("leave a detached fallback slot unwritten", async () => {
 		root.querySelector(`template[data-spira-slot="${child}"]`),
 	).not.toBeNull();
 });
+
+test("install a parent-first pair in one pass", () => {
+	const root = document.createElement("div");
+	root.innerHTML = `<spira-slot id="${parent}">wait</spira-slot><template data-spira-slot="${parent}"><spira-slot id="${child}">pending</spira-slot></template><template data-spira-slot="${child}">done</template>`;
+	let slotScans = 0;
+	const originalQuerySelectorAll = root.querySelectorAll.bind(root);
+	root.querySelectorAll = ((selector?: string) => {
+		if (selector === "spira-slot") {
+			slotScans++;
+		}
+		return originalQuerySelectorAll(selector as string);
+	}) as unknown as typeof root.querySelectorAll;
+	installSlotMover(root);
+	expect(root.querySelector(`spira-slot[id="${child}"]`)?.textContent).toBe(
+		"done",
+	);
+	expect(root.querySelector("template[data-spira-slot]")).toBeNull();
+	expect(slotScans).toBe(2);
+});

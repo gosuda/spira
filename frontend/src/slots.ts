@@ -1,6 +1,12 @@
 type SlotIndex = Map<string, HTMLElement>;
 
 function indexSlots(into: SlotIndex, scope: ParentNode): void {
+	if (scope instanceof HTMLElement && scope.tagName === "SPIRA-SLOT") {
+		const id = scope.getAttribute("id");
+		if (id !== null && !into.has(id)) {
+			into.set(id, scope);
+		}
+	}
 	for (const candidate of Array.from(
 		scope.querySelectorAll<HTMLElement>("spira-slot"),
 	)) {
