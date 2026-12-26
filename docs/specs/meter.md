@@ -80,8 +80,6 @@ func (s HistogramSeries) Observe(v float64)
 - The first 999 distinct label sets MUST each have one series.
 - Every later label set MUST share one series.
 - Every label value of that shared series MUST be `overflow`.
-- The shared series MUST occupy its own slot, so a real label set whose values are all `overflow` keeps its own counts.
-- The exposition therefore MAY contain two series with the same rendered label values, one whose count came from such a label set and one that folds the excess, which a dashboard MUST treat as a documented ambiguity until a reserved exported marker is specified.
 - `Observe` MUST add the value to the first bucket whose bound is greater than or equal to the value.
 - `Observe` MUST put a value above every finite bound only in the `+Inf` bucket.
 - `Observe` MUST add the value to the series sum.
