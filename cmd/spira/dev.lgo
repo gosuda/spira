@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -41,15 +42,16 @@ func watch(ctx context.Context, cfg Loop) error {
 	if err := requireRoot(cfg.Root); err != nil {
 		return err
 	}
-	base, err := snapshot(cfg.Root)
+	baseScan, err := snapshot(cfg.Root)
 	if err != nil {
 		return err
 	}
+	_ = warnIncompleteScan(cfg.Root, nil, baseScan)
 	restarts := make(chan struct{}, 1)
 	demoPassword := demoPasswordKey + "=" + demoPasswordValue()
 	go group (ctx) {
 		go frontend(ctx, cfg)
-		go scanLoop(ctx, cfg, restarts, base)
+		go scanLoop(ctx, cfg, restarts, baseScan)
 		for ctx.Err() == nil {
 			serverEnv := []string{viteOrigin, demoPassword}
 			cmd, startErr := startProc(ctx, cfg.ServerCmd, serverEnv)
@@ -152,10 +154,16 @@ func frontend(ctx context.Context, cfg Loop) error {
 }
 
 func frontendWait(ctx context.Context, cmd *exec.Cmd) error {
-	if runErr := cmd.Wait(); runErr != nil && ctx.Err() == nil {
-		slog.Warn("cmd/spira: frontend exited", "error", runErr)
+	runErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil
 	}
-	return nil
+	if runErr != nil {
+		slog.Warn("cmd/spira: frontend exited", "error", runErr)
+		return fmt.Errorf("cmd/spira: frontend exited: %w", runErr)
+	}
+	slog.Warn("cmd/spira: frontend exited")
+	return fmt.Errorf("cmd/spira: frontend exited unexpectedly")
 }
 
 func notifyStart(ctx context.Context, cfg Loop, s Start) error {
@@ -169,7 +177,9 @@ func notifyStart(ctx context.Context, cfg Loop, s Start) error {
 	return nil
 }
 
-func scanLoop(ctx context.Context, cfg Loop, restarts chan<- struct{}, prev map[string]fileMark) error {
+func scanLoop(ctx context.Context, cfg Loop, restarts chan<- struct{}, initial fileSnapshot) error {
+	prev := initial.files
+	prevBlocked := initial.blocked
 	ticker := time.NewTicker(cfg.Interval)
 	defer ticker.Stop()
 	for {
@@ -178,13 +188,29 @@ func scanLoop(ctx context.Context, cfg Loop, restarts chan<- struct{}, prev map[
 			return nil
 		case <-ticker.C:
 		}
+		if err := requireRoot(cfg.Root); err != nil {
+			return err
+		}
 		now, nowErr := snapshot(cfg.Root)
 		if nowErr != nil {
-			return nowErr
+			slog.Warn("cmd/spira: watch scan failed; keeping previous snapshot", "root", cfg.Root, "error", nowErr)
+			continue
 		}
-		queueRestart(prev, now, restarts)
-		prev = now
+		prevBlocked = warnIncompleteScan(cfg.Root, prevBlocked, now)
+		nowFiles := preserveBlockedMarks(prev, now)
+		queueRestart(prev, nowFiles, restarts)
+		prev = nowFiles
 	}
+}
+
+func warnIncompleteScan(root string, prevBlocked []string, scan fileSnapshot) []string {
+	if len(scan.blocked) == 0 {
+		return nil
+	}
+	if !slices.Equal(prevBlocked, scan.blocked) {
+		slog.Warn("cmd/spira: watch scan incomplete; keeping previous marks for unreadable paths", "root", root, "blocked", scan.blocked, "error", scan.blockedErr)
+	}
+	return scan.blocked
 }
 
 func queueRestart(prev const map[string]fileMark, now const map[string]fileMark, restarts chan<- struct{}) {
@@ -196,10 +222,27 @@ func queueRestart(prev const map[string]fileMark, now const map[string]fileMark,
 	}
 }
 
-func snapshot(root string) (map[string]fileMark, error) {
-	files := map[string]fileMark{}
+type fileSnapshot struct {
+	files      map[string]fileMark
+	blocked    []string
+	blockedErr error
+}
+
+func (s *fileSnapshot) recordBlocked(path string, err error) {
+	s.blocked = append(s.blocked, path)
+	if s.blockedErr == nil {
+		s.blockedErr = err
+	}
+}
+
+func snapshot(root string) (fileSnapshot, error) {
+	result := fileSnapshot{files: map[string]fileMark{}}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if path == root {
+				return err
+			}
+			result.recordBlocked(path, err)
 			return nil
 		}
 		if d.IsDir() {
@@ -213,12 +256,33 @@ func snapshot(root string) (map[string]fileMark, error) {
 		}
 		info, infoErr := d.Info()
 		if infoErr != nil {
+			result.recordBlocked(path, infoErr)
 			return nil
 		}
-		files[path] = fileMark{Mod: info.ModTime().UnixNano(), Size: info.Size()}
+		result.files[path] = fileMark{Mod: info.ModTime().UnixNano(), Size: info.Size()}
 		return nil
 	})
-	return files, walkErr
+	slices.Sort(result.blocked)
+	return result, walkErr
+}
+
+func preserveBlockedMarks(prev const map[string]fileMark, now fileSnapshot) map[string]fileMark {
+	merged := now.files
+	for path, mark := range prev {
+		if pathBlocked(path, now.blocked) {
+			merged[path] = mark
+		}
+	}
+	return merged
+}
+
+func pathBlocked(path string, blocked const []string) bool {
+	for _, root := range blocked {
+		if path == root || strings.HasPrefix(path, root+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func differs(prev const map[string]fileMark, now const map[string]fileMark) bool {

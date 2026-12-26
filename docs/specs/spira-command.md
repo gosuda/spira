@@ -160,3 +160,9 @@ The subcommand `spira new` writes a minimal application into `<dir>` from files 
 - `TestFrontendCancelDuringStartupReturnsNil` proves that a cancel during startup returns nil and leaves no child.
 - `TestFrontendLaunchFailureWithLiveContextReturnsError` proves that a launch failure with a live context returns the start error.
 - `TestFrontendLaunchFailureRacingCancelReturnsError` proves that a launch failure racing a cancel returns the start error.
+
+## Stabilization contracts (#81, #82)
+
+- `spira new` renders into an owned sibling staging directory (`.spira-new-*`), renames atomically when the destination does not exist, and copies/moves tracked entries with rollback of only newly created paths when targeting an existing empty directory.
+- `spira dev` retains the last complete watcher snapshot and logs a warning when a walk encounters transient read/stat errors; persistent root loss terminates the loop. Unexpected frontend exits (both zero and nonzero while `ctx.Err() == nil`) are treated as supervised failures.
+- Generated frontend templates align with Solid 2 (`@solidjs/web`, `@solidjs/vite-plugin`), run `pnpm --dir frontend run check` inside the `web:` recipe, and `TestNewGeneratedSQLiteAppRuns` fails instead of skipping when required workspace directories are missing.

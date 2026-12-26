@@ -150,6 +150,10 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 				s.order.Remove(el)
 				delete(s.entries, k)
 			}
+			if err := ctx.Err(); err != nil {
+				out = outcome[V]{err: err}
+				return
+			}
 			if fl, ok := s.flights[k]; ok {
 				ch = make(chan outcome[V], 1)
 				fl.waiters = append(fl.waiters, ch)
@@ -159,27 +163,47 @@ func Load[K comparable, V any](ctx context.Context, c *Memory[K, V], k K, load f
 			s.flights[k] = fl
 			leader = fl
 		})
-		if out.ok {
+		if out.ok || out.err != nil {
 			return c.finish(out)
 		}
 		if fl := leader; fl != nil {
 			return c.runLoad(ctx, k, fl, load)
 		}
-		w, again := c.wait(ctx, ch)
+		w, again := c.wait(ctx, k, ch)
 		if !again {
 			return c.finish(w)
 		}
 	}
 }
 
-func (c *Memory[K, V]) wait(ctx context.Context, ch chan outcome[V]) (outcome[V], bool) {
+func (c *Memory[K, V]) removeWaiter(k K, ch chan outcome[V]) {
+	c.store.WithLock(func(s *store[K, V]) {
+		fl, ok := s.flights[k]
+		if !ok {
+			return
+		}
+		for i, w := range fl.waiters {
+			if w == ch {
+				last := len(fl.waiters) - 1
+				fl.waiters[i] = fl.waiters[last]
+				clear(fl.waiters[last:])
+				fl.waiters = fl.waiters[:last]
+				return
+			}
+		}
+	})
+}
+
+func (c *Memory[K, V]) wait(ctx context.Context, k K, ch chan outcome[V]) (outcome[V], bool) {
 	select {
 	case out := <-ch:
-		if err := ctx.Err(); out.restart && err != nil {
+		if err := ctx.Err(); err != nil {
+			c.removeWaiter(k, ch)
 			return outcome[V]{err: err}, false
 		}
 		return out, out.restart
 	case <-ctx.Done():
+		c.removeWaiter(k, ch)
 		return outcome[V]{err: ctx.Err()}, false
 	}
 }
@@ -206,13 +230,16 @@ func (c *Memory[K, V]) runLoad(ctx context.Context, k K, f *flight[K, V], load f
 		out.value = v
 	}
 	again := err != nil && ctx.Err() != nil
+	var waiters []chan outcome[V]
 	c.store.WithLock(func(s *store[K, V]) {
+		waiters = f.waiters
+		f.waiters = nil
 		delete(s.flights, k)
 		if err == nil && !f.superseded {
 			s.insert(k, v, c.Now())
 		}
 	})
-	for _, w := range f.waiters {
+	for _, w := range waiters {
 		if again {
 			sendOutcome(w, outcome[V]{restart: true})
 		} else {
@@ -229,9 +256,14 @@ func (c *Memory[K, V]) clearFlight(k K) {
 }
 
 func (c *Memory[K, V]) failFlight(k K, f *flight[K, V], value any) {
-	c.clearFlight(k)
+	var waiters []chan outcome[V]
+	c.store.WithLock(func(s *store[K, V]) {
+		waiters = f.waiters
+		f.waiters = nil
+		delete(s.flights, k)
+	})
 	out := outcome[V]{err: ErrLoadFailed.Wrap(fmt.Errorf("cache: load panicked: %v", value))}
-	for _, w := range f.waiters {
+	for _, w := range waiters {
 		sendOutcome(w, out)
 	}
 }

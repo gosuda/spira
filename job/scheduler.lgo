@@ -43,7 +43,7 @@ type Scheduler struct {
 
 func (s *Scheduler) Every(name string, interval time.Duration, run func(ctx context.Context) error) {
 	s.life.WithLock(func(l *schedLife) {
-		if l.started {
+		if l.started || l.starts > 0 {
 			panic(fmt.Sprintf("job: Every %q: scheduler already started", name))
 		}
 		if interval <= 0 {

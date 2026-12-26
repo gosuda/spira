@@ -70,7 +70,11 @@ func Remote(ctx context.Context, url string) (Source, error) {
 	if err != nil {
 		return mapSource{}, fmt.Errorf("config: remote %q: %w", url, err)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := *http.DefaultClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return mapSource{}, fmt.Errorf("config: remote %q: %w", url, err)
 	}

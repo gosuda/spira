@@ -21,7 +21,8 @@ func TestNewGeneratedSQLiteAppRuns(t *testing.T) {
 	}
 	runIn(t, dir, []string{"just", "sql"})
 	if _, err := os.Stat(filepath.Join(root, "orm")); err != nil {
-		t.Skip("orm package not in this checkout")
+		t.Fatalf("required orm directory missing in %s: %v", root, err)
+		return
 	}
 	runIn(t, dir, []string{"logos", "build", "./..."})
 	runIn(t, dir, []string{"logos", "test", "-race", "-count=1", "./..."})

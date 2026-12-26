@@ -44,14 +44,17 @@ func StepOf[F any](steps []Step, name string, field F) []Step {
 }
 
 func Supervise(ctx context.Context, steps []Step) error {
-	ctx, release := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, release := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer release()
+	runCtx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
 	for i, s := range steps {
-		if err := s.Start(ctx); err != nil {
+		if err := s.Start(runCtx); err != nil {
+			cancel()
 			return errors.Join(fmt.Errorf("app: start %s: %w", s.Name, err), stopAll(steps[:i]))
 		}
 	}
-	<-ctx.Done()
+	<-runCtx.Done()
 	return stopAll(steps)
 }
 
