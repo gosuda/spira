@@ -1,0 +1,46 @@
+package config_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/config"
+)
+
+func TestRemoteReportsTheRedirectAndStops(t *testing.T) {
+	var first, second atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		second.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{"a":"1"}`)); err != nil {
+			t.Errorf("write target: %v", err)
+		}
+	}))
+	t.Cleanup(target.Close)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first.Add(1)
+		http.Redirect(w, r, target.URL, http.StatusFound)
+	}))
+	t.Cleanup(source.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, err := config.Remote(ctx, source.URL)
+	if err == nil {
+		t.Fatal("Remote accepted a redirect as the configuration")
+	}
+	if !strings.Contains(err.Error(), "status 302") {
+		t.Fatalf("error does not report the redirect status: %v", err)
+	}
+	if got := first.Load(); got != 1 {
+		t.Fatalf("requests to the first handler = %d, want 1", got)
+	}
+	if got := second.Load(); got != 0 {
+		t.Fatalf("requests to the redirect target = %d, want 0", got)
+	}
+}
