@@ -349,3 +349,69 @@ func TestEngineCheckReversibleMSSQLUnnamedUniqueRegroup(t *testing.T) {
 	}
 	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, steps), "0002_uq_regroup")
 }
+
+func TestEngineCheckReversibleMSSQLCompatibility100(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	if _, err := db.Exec(ctx, pool, "ALTER DATABASE spira_rev_ms SET COMPATIBILITY_LEVEL = 100"); err != nil {
+		t.Fatalf("set compatibility level: %v", err)
+		return
+	}
+	steps := []migrate.Step{{Name: "0001_compat100", Up: "CREATE TABLE rev_compat100 (id BIGINT PRIMARY KEY)", Down: "DROP TABLE rev_compat100"}}
+	if err := migrate.CheckReversible(ctx, pool, steps); err != nil {
+		t.Fatalf("CheckReversible(compatibility level 100) = %v", err)
+		return
+	}
+}
+
+func TestEngineCheckReversibleMSSQLIncludeColumnOrder(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	steps := []migrate.Step{
+		{Name: "0001_include_base", Up: "EXEC('CREATE TABLE rev_include_order (id BIGINT, price BIGINT, quantity BIGINT); CREATE INDEX rev_include_idx ON rev_include_order (id) INCLUDE (price, quantity)')", Down: "DROP TABLE rev_include_order"},
+		{Name: "0002_include_reverse", Up: "SELECT 1", Down: "EXEC('DROP INDEX rev_include_idx ON rev_include_order; CREATE INDEX rev_include_idx ON rev_include_order (id) INCLUDE (quantity, price)')"},
+	}
+	if err := migrate.CheckReversible(ctx, pool, steps); err != nil {
+		t.Fatalf("CheckReversible(include column order) = %v", err)
+		return
+	}
+}
+
+func TestEngineCheckReversibleMSSQLKeyColumnOrderRemainsSignificant(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	steps := []migrate.Step{
+		{Name: "0001_key_order_base", Up: "EXEC('CREATE TABLE rev_key_order (tenant BIGINT, id BIGINT); CREATE INDEX rev_key_idx ON rev_key_order (tenant, id)')", Down: "DROP TABLE rev_key_order"},
+		{Name: "0002_key_order_reverse", Up: "SELECT 1", Down: "EXEC('DROP INDEX rev_key_idx ON rev_key_order; CREATE INDEX rev_key_idx ON rev_key_order (id, tenant)')"},
+	}
+	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, steps), "0002_key_order_reverse")
+}
+
+func TestEngineCheckReversibleMSSQLSystemNamedForeignKeyRegroup(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	steps := []migrate.Step{
+		{Name: "0001_fk_base", Up: "EXEC('CREATE TABLE rev_fk_parent (id BIGINT PRIMARY KEY); CREATE TABLE rev_fk_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES rev_fk_parent (id), note BIGINT NULL)')", Down: "EXEC('DROP TABLE rev_fk_child; DROP TABLE rev_fk_parent')"},
+		{Name: "0002_fk_rebuild", Up: "SELECT 1", Down: "EXEC('DROP TABLE rev_fk_child; CREATE TABLE rev_fk_child (id BIGINT PRIMARY KEY, parent_id BIGINT NOT NULL REFERENCES rev_fk_parent (id), note BIGINT NULL)')"},
+	}
+	if err := migrate.CheckReversible(ctx, pool, steps); err != nil {
+		t.Fatalf("CheckReversible(system-named foreign key) = %v", err)
+		return
+	}
+}
