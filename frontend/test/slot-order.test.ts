@@ -82,3 +82,34 @@ test("resolve a 33-level chain innermost first in one drain", () => {
 	expect(slots.item(slots.length - 1)?.textContent).toBe("ready");
 	expect(root.querySelector("template[data-spira-slot]")).toBeNull();
 });
+
+test("index visible slots once per batch with 128 pairs", () => {
+	const ids = Array.from(
+		{ length: 128 },
+		(_, index) => `s${String(index).padStart(16, "0")}-${index}`,
+	);
+	const slots = ids
+		.map((id) => `<spira-slot id="${id}">wait</spira-slot>`)
+		.join("");
+	const templates = ids
+		.map((id) => `<template data-spira-slot="${id}">ready-${id}</template>`)
+		.join("");
+	const root = document.createElement("div");
+	root.innerHTML = `${slots}${templates}`;
+	let slotScans = 0;
+	const originalQuerySelectorAll = root.querySelectorAll.bind(root);
+	root.querySelectorAll = ((selector?: string) => {
+		if (selector === "spira-slot") {
+			slotScans++;
+		}
+		return originalQuerySelectorAll(selector as string);
+	}) as unknown as typeof root.querySelectorAll;
+	installSlotMover(root);
+	for (const id of ids) {
+		expect(root.querySelector(`spira-slot[id="${id}"]`)?.textContent).toBe(
+			`ready-${id}`,
+		);
+	}
+	expect(slotScans).toBeLessThanOrEqual(3);
+	expect(root.querySelector("template[data-spira-slot]")).toBeNull();
+});

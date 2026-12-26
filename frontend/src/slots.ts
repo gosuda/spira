@@ -1,6 +1,21 @@
+type SlotIndex = Map<string, HTMLElement>;
+
+function indexSlots(into: SlotIndex, scope: ParentNode): void {
+	for (const candidate of Array.from(
+		scope.querySelectorAll<HTMLElement>("spira-slot"),
+	)) {
+		const id = candidate.getAttribute("id");
+		if (id !== null && !into.has(id)) {
+			into.set(id, candidate);
+		}
+	}
+}
+
 export function installSlotMover(root: ParentNode = document): void {
 	const pass = (): boolean => {
 		let installed = false;
+		const slots: SlotIndex = new Map();
+		indexSlots(slots, root);
 		for (const template of Array.from(
 			root.querySelectorAll<HTMLTemplateElement>("template[data-spira-slot]"),
 		)) {
@@ -8,25 +23,30 @@ export function installSlotMover(root: ParentNode = document): void {
 			if (id === undefined) {
 				continue;
 			}
-			const slot = Array.from(
-				root.querySelectorAll<HTMLElement>("spira-slot"),
-			).find((candidate) => candidate.getAttribute("id") === id);
-			if (slot === undefined) {
+			const slot = slots.get(id);
+			if (slot === undefined || !root.contains(slot)) {
 				continue;
 			}
 			for (const child of Array.from(slot.childNodes)) {
 				child.remove();
 			}
-			slot.append(...Array.from(template.content.childNodes));
+			const inserted = Array.from(template.content.childNodes);
+			slot.append(...inserted);
+			for (const node of inserted) {
+				if (node instanceof Element) {
+					indexSlots(slots, node);
+				}
+			}
 			installed = true;
 			template.remove();
 		}
 		return installed;
 	};
 
+	const maxInstallPassesPerDrain = 1024;
+
 	const move = (): void => {
-		// 1024 bounds one synchronous drain: a 64-deep chain needs 64 installing passes (plus a final empty pass), so this resolves it with headroom. The observer below is attached before the first move(), so if a longer chain ever hits the cap, the mutations from this drain re-trigger move() and it converges on the next observer turn.
-		for (let iteration = 0; iteration < 1024; iteration++) {
+		for (let iteration = 0; iteration < maxInstallPassesPerDrain; iteration++) {
 			if (!pass()) {
 				break;
 			}
