@@ -1065,6 +1065,56 @@ func TestRedirectOnTheSameOriginKeepsTheKey(t *testing.T) {
 	}
 }
 
+func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
+	rec := &recorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("server read: %v", err)
+		}
+		n, ok := rec.admit(r, string(raw))
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if n < 5 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, werr := io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"try later"}}`)
+			if werr != nil {
+				t.Errorf("server write: %v", werr)
+			}
+			return
+		}
+		_, werr := io.WriteString(w, fixture(t, "message-response.json"))
+		if werr != nil {
+			t.Errorf("server write: %v", werr)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := testClient(srv)
+	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 5, Base: 40 * time.Millisecond, Max: 40 * time.Millisecond}}
+	start := time.Now()
+	reply, err := c.Chat(t.Context(), ai.Request{
+		Model:     "claude-opus-5-5",
+		MaxTokens: 1024,
+		Messages:  []ai.Message{userTurn("hi")},
+	})
+	if err != nil {
+		t.Fatalf("chat: %v", err)
+		return
+	}
+	if reply.ID != "msg_013Zva2CMHLNnXjNJJKqJ2EF" {
+		t.Fatalf("reply: %+v", reply)
+	}
+	if got := rec.count(); got != 5 {
+		t.Fatalf("requests: %d, want 5", got)
+	}
+	if elapsed := time.Since(start); elapsed < 10*time.Millisecond {
+		t.Fatalf("four provider retries finished in %v, want configured backoff", elapsed)
+	}
+}
+
 func TestRetryAfterHoldsTheNextAttempt(t *testing.T) {
 	rec := &recorder{}
 	log := &arrivalLog{}

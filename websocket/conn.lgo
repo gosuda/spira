@@ -385,6 +385,9 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 		if c.stream != nil {
 			defer c.joinStreamCancellation(ctx, &err)()
 		} else {
+			if err := c.readDeadline(ctx); err != nil {
+				return 0, nil, err
+			}
 			stop, fired := c.interruptConnRead(ctx)
 			defer stop()
 			return c.nextHijacked(ctx, fired)
@@ -400,12 +403,6 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 }
 
 func (c *Conn) nextHijacked(ctx context.Context, fired func() bool) (Kind, []byte, error) {
-	if err := c.readDeadline(ctx); err != nil {
-		if fired() && ctx.Err() != nil {
-			return 0, nil, errors.Join(ctx.Err(), c.closeConn())
-		}
-		return 0, nil, err
-	}
 	k, payload, err := c.nextMessage(ctx)
 	if err != nil && fired() && ctx.Err() != nil {
 		return 0, nil, errors.Join(ctx.Err(), c.closeConn())
@@ -557,10 +554,10 @@ func (c *Conn) sendFrame(ctx context.Context, opcode uint8, payload []byte) (err
 		}
 		var stop func()
 		var fired func() bool
+		werr = c.writeDeadline(ctx)
 		if c.stream == nil && ctx.Done() != nil {
 			stop, fired = c.interruptConnWrite(ctx)
 		}
-		werr = c.writeDeadline(ctx)
 		if werr == nil {
 			out := appendHeader(frame.header[:0], header{fin: true, opcode: opcode, length: int64(len(payload))})
 			werr = c.writeLocked(out, payload)

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -84,6 +85,37 @@ func retryAttempts(policy resilience.Policy) int {
 	return 1
 }
 
+func pauseBeforeRetry(ctx context.Context, retry resilience.Retry?, attempt int, hold time.Time) error {
+	wait := time.Duration(0)
+	if retry != nil {
+		wait = retryJitter(retry, attempt-1)
+	}
+	until := time.Now().Add(wait)
+	if hold.After(until) {
+		until = hold
+	}
+	return holdUntil(ctx, until)
+}
+
+func retryBackoff(r resilience.Retry, retries int) time.Duration {
+	c := r.Base
+	for range retries {
+		if c > r.Max/2 {
+			return r.Max
+		}
+		c *= 2
+	}
+	return min(c, r.Max)
+}
+
+func retryJitter(r resilience.Retry, retries int) time.Duration {
+	ceiling := retryBackoff(r, retries)
+	if ceiling <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(ceiling)))
+}
+
 func stopRetrying(ctx context.Context, err error) bool {
 	return callerFault(err) || errors.Is(err, ErrProviderTooLarge) || errors.Is(err, ErrInvalidRequest) || errors.Is(err, resilience.ErrCircuitOpen) || ctx.Err() != nil
 }
@@ -106,7 +138,7 @@ func retryWithHold[T any](ctx context.Context, c *Client, call func(actx context
 	var last error
 	for i := range retryAttempts(policy) {
 		if i > 0 {
-			if err := holdUntil(ctx, hold); err != nil {
+			if err := pauseBeforeRetry(ctx, policy.Retry, i, hold); err != nil {
 				return zero, errors.Join(last, ErrProviderError.Wrap(err))
 			}
 		}
