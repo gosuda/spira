@@ -158,6 +158,11 @@ func TestMSSQLFingerprintGroupingCompat100IncludesAndForeignKeys(t *testing.T) {
 		t.Fatalf("reordered key columns produced identical fingerprint: %v", keyOrig)
 	}
 
+	requireMSSQLForeignKeyFingerprintGrouping(t)
+}
+
+func requireMSSQLForeignKeyFingerprintGrouping(t *testing.T) {
+	t.Helper()
 	fkA, err := migrate.GroupMSSQLForeignKeyRowsForTest([][]string{
 		{"901", "child", "FK__child__parent__111", "1", "dbo", "parent", "NO_ACTION", "NO_ACTION", "1", "parent_id", "id"},
 	})
