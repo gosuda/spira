@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/spira/ai"
@@ -1065,55 +1066,91 @@ func TestRedirectOnTheSameOriginKeepsTheKey(t *testing.T) {
 	}
 }
 
-func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
-	rec := &recorder{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("server read: %v", err)
+const steppedBackoffCeiling = time.Duration(1 << 50)
+
+type invalidRetryTransport struct {
+	calls     *atomic.Int64
+	failUntil int64
+	okType    string
+	okBody    string
+}
+
+func (tr *invalidRetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	n := tr.calls.Add(1)
+	header := make(http.Header)
+	if n <= tr.failUntil {
+		header.Set("Content-Type", "application/json")
+		header.Set("Retry-After", "invalid")
+		errBody := `{"type":"error","error":{"type":"api_error","message":"try later"}}`
+		return &http.Response{StatusCode: http.StatusInternalServerError, Header: header, Body: io.NopCloser(strings.NewReader(errBody))}, nil
+	}
+	header.Set("Content-Type", tr.okType)
+	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(tr.okBody))}, nil
+}
+
+func awaitRetryBackoffPause(calls *atomic.Int64) error {
+	synctest.Wait()
+	if got := calls.Load(); got != 1 {
+		return fmt.Errorf("calls before retry backoff elapsed = %d, want 1", got)
+	}
+	time.Sleep(steppedBackoffCeiling)
+	return nil
+}
+
+func driveSteppedRetry(ctx context.Context, calls *atomic.Int64, call func(context.Context) error) error {
+	go group (ctx) {
+		go call(ctx)
+		go awaitRetryBackoffPause(calls)
+	}
+	return nil
+}
+
+func assertSteppedRetryBackoff(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		tr := &invalidRetryTransport{calls: &calls, failUntil: 1, okType: okType, okBody: okBody}
+		c := &anthropic.Client{
+			BaseURL: "http://anthropic.invalid",
+			Key:     "test-key",
+			HTTP:    &http.Client{Transport: tr},
+			Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 2, Base: steppedBackoffCeiling, Max: steppedBackoffCeiling}},
 		}
-		n, ok := rec.admit(r, string(raw))
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
+		if err := driveSteppedRetry(t.Context(), &calls, func(ctx context.Context) error { return run(c, ctx) }); err != nil {
+			t.Fatalf("stepped retry: %v", err)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		if n < 5 {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, werr := io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"try later"}}`)
-			if werr != nil {
-				t.Errorf("server write: %v", werr)
-			}
-			return
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("calls = %d, want 2", got)
 		}
-		_, werr := io.WriteString(w, fixture(t, "message-response.json"))
-		if werr != nil {
-			t.Errorf("server write: %v", werr)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	c := testClient(srv)
-	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 5, Base: 5 * time.Millisecond, Max: 40 * time.Millisecond}}
-	reply, err := c.Chat(t.Context(), ai.Request{
-		Model:     "claude-opus-5-5",
-		MaxTokens: 1024,
-		Messages:  []ai.Message{userTurn("hi")},
 	})
-	if err != nil {
-		t.Fatalf("chat: %v", err)
-		return
-	}
-	if reply.ID != "msg_013Zva2CMHLNnXjNJJKqJ2EF" {
-		t.Fatalf("reply: %+v", reply)
-	}
-	if got := rec.count(); got != 5 {
-		t.Fatalf("requests: %d, want 5", got)
-	}
-	for retries, want := range []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 40 * time.Millisecond} {
-		if got := anthropic.RetryBackoffForTest(resilience.Retry{Base: 5 * time.Millisecond, Max: 40 * time.Millisecond}, retries); got != want {
-			t.Fatalf("retry backoff %d = %v, want %v", retries, got, want)
+}
+
+func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
+	chatOK := fixture(t, "message-response.json")
+	req := ai.Request{Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []ai.Message{userTurn("hi")}}
+	assertSteppedRetryBackoff(t, "application/json", chatOK, func(c *anthropic.Client, ctx context.Context) error {
+		reply, err := c.Chat(ctx, req)
+		if err != nil {
+			return err
 		}
-	}
+		if reply.ID != "msg_013Zva2CMHLNnXjNJJKqJ2EF" {
+			return fmt.Errorf("reply id = %q", reply.ID)
+		}
+		return nil
+	})
+	assertSteppedRetryBackoff(t, "text/event-stream", bareToolStream, func(c *anthropic.Client, ctx context.Context) error {
+		reply, err := ai.Collect(c.Stream(ctx, req))
+		if err != nil {
+			return err
+		}
+		if reply.ID != "msg_bare" {
+			return fmt.Errorf("stream reply id = %q", reply.ID)
+		}
+		return nil
+	})
 }
 
 func TestRetryAfterHoldsTheNextAttempt(t *testing.T) {
