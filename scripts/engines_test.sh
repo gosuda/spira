@@ -40,10 +40,39 @@ leftovers() {
 # cannot be missed the way a late docker events listener missed one.
 volumes_list="$(mktemp)"
 vol_before="$(mktemp)"
+preset_child="$(mktemp)"
 cleanup_files() {
-	rm -f "$volumes_list" "$vol_before"
+	rm -f "$volumes_list" "$vol_before" "$preset_child"
 }
 trap cleanup_files EXIT
+
+[ -x "$ENGINES" ] || fail 'engines.sh is not executable'
+
+cat >"$preset_child" <<'EOF'
+printf 'postgres=%s mysql=%s mssql=%s args=%s,%s\n' \
+	"$SPIRA_TEST_POSTGRES_DSN" "$SPIRA_TEST_MYSQL_DSN" "$SPIRA_TEST_MSSQL_DSN" "$1" "$2"
+exit "${PRESET_CHILD_EXIT:-0}"
+EOF
+
+preset_env=(
+	env -i PATH=/no-docker
+	SPIRA_TEST_POSTGRES_DSN=pg-dsn
+	SPIRA_TEST_MYSQL_DSN=mysql-dsn
+	SPIRA_TEST_MSSQL_DSN=mssql-dsn
+)
+preset_output="$("${preset_env[@]}" /bin/bash "$ENGINES" /bin/bash "$preset_child" alpha beta)" \
+	|| fail 'preset DSN child did not run'
+[ "$preset_output" = 'postgres=pg-dsn mysql=mysql-dsn mssql=mssql-dsn args=alpha,beta' ] \
+	|| fail "preset child output mismatch: $preset_output"
+rc=0
+"${preset_env[@]}" PRESET_CHILD_EXIT=17 /bin/bash "$ENGINES" /bin/bash "$preset_child" alpha beta >/dev/null 2>&1 || rc=$?
+[ "$rc" -eq 17 ] || fail "preset child exit propagated as $rc, want 17"
+rc=0
+partial_output="$(env -i PATH=/no-docker SPIRA_TEST_POSTGRES_DSN=pg-dsn /bin/bash "$ENGINES" true 2>&1)" || rc=$?
+[ "$rc" -eq 127 ] || fail "partial DSNs without docker exited $rc, want 127"
+printf '%s\n' "$partial_output" | grep -q 'docker is required' \
+	|| fail "partial DSNs did not use the docker path: $partial_output"
+printf 'engines_test.sh: PASS: preset DSNs bypass docker, preserve arguments, and propagate exit status\n'
 
 inspected() {
 	grep -q "^inspected spira-engines-$1-" "$volumes_list"

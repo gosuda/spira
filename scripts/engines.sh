@@ -6,11 +6,6 @@ readonly MYSQL_IMAGE='mysql@sha256:df90258da46f6e7ff8574ff84f17618aba0765cac7499
 readonly MSSQL_IMAGE_DEFAULT='mcr.microsoft.com/mssql/server@sha256:aa8b3d8c1fcfbc2613c30c9f47df4cdb83cca7d1af3793809be23d9268dc8aff' # 2022-latest; 2025-latest crashes on this kernel, see scripts report
 readonly MSSQL_IMAGE="${SPIRA_ENGINES_MSSQL_IMAGE:-$MSSQL_IMAGE_DEFAULT}"
 
-if ! command -v docker >/dev/null 2>&1; then
-	printf 'engines.sh: docker is required but not found on PATH\n' >&2
-	exit 127
-fi
-
 if (( $# == 0 )); then
 	printf 'usage: %s <command> [args...]\n' "$0" >&2
 	printf '  SPIRA_ENGINES_MSSQL_IMAGE=<ref> overrides the SQL Server image\n' >&2
@@ -19,6 +14,11 @@ fi
 
 if [[ -n "${SPIRA_TEST_POSTGRES_DSN:-}" && -n "${SPIRA_TEST_MYSQL_DSN:-}" && -n "${SPIRA_TEST_MSSQL_DSN:-}" ]]; then
 	exec "$@"
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+	printf 'engines.sh: docker is required but not found on PATH\n' >&2
+	exit 127
 fi
 
 readonly PG_NAME="spira-engines-postgres-$$"
