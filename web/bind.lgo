@@ -186,7 +186,7 @@ func LogRejected(rejected *RejectLog) {
 	slog.Debug("web: bind rejected", "rejected", rejected.Text())
 }
 
-func unknownMember(err error) (string, bool) {
+func UnknownMember(err error) (string, bool) {
 	serr := &json.SemanticError{}
 	if !errors.As(err, &serr) {
 		return "", false
@@ -449,7 +449,7 @@ func BindJSONField[F any](dst *(F), spec BindSpec, body []byte, errs *validate.E
 		return
 	}
 	if err := UnmarshalBindJSON[F](dst, body); err != nil {
-		if name, ok := unknownMember(err); ok {
+		if name, ok := UnknownMember(err); ok {
 			spec.Rejected.Add(name, "unknown", err.Error())
 			errs.Require(false, name, "unknown", $"web: bind {name} is not a known field")
 			return
