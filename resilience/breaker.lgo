@@ -38,6 +38,7 @@ type circuit struct {
 	oldest   int
 	failures int
 	openedAt time.Time
+	window   int
 }
 
 func (b *Breaker) admit() (ticket, bool) {
@@ -138,6 +139,11 @@ func (c *circuit) resetWindow() {
 }
 
 func (c *circuit) remember(succeeded bool, window int) {
+	window = max(window, 1)
+	if c.window != window {
+		c.resetWindow()
+		c.window = window
+	}
 	if len(c.recent) == window {
 		if !c.recent[c.oldest] {
 			c.failures--

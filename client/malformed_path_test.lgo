@@ -1,0 +1,63 @@
+package client_test
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/client"
+	"github.com/gosuda/spira/resilience"
+)
+
+func callTally(c *sync.Locked[int]) int {
+	n := 0
+	c.WithLock(func(v *int) { n = *v })
+	return n
+}
+
+func TestMalformedPathIsNotSampledByTheBreaker(t *testing.T) {
+	grd := newRequestGuard(t)
+	var calls sync.Locked[int]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !grd.admit(r) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		calls.WithLock(func(v *int) { *v++ })
+		if r.URL.Path == "/boom" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := w.Write([]byte(`{"ok":true}`)); err != nil {
+			t.Errorf("server write: %v", err)
+		}
+	}))
+	defer srv.Close()
+	brk := &resilience.Breaker{Window: 1, FailureRate: 0.5, OpenFor: time.Hour}
+	retry := resilience.Retry{Attempts: 2, Base: time.Millisecond, Max: 2 * time.Millisecond}
+	c := client.New(srv.URL, resilience.Policy{Timeout: time.Second, Retry: retry, Breaker: brk})
+	grd.wrapClient(t, c)
+	if _, err := client.Get[probe](t.Context(), c, "/%zz"); !errors.Is(err, client.ErrRequestFailed) {
+		t.Fatalf("malformed path err = %v, want ErrRequestFailed", err)
+	}
+	if got := callTally(&calls); got != 0 {
+		t.Fatalf("the server saw %d requests for a malformed path, want 0\n%s", got, grd.report())
+	}
+	if _, err := client.Get[probe](t.Context(), c, "/after"); err != nil {
+		t.Fatalf("a valid GET after a malformed path: %v", err)
+	}
+	if got := callTally(&calls); got != 1 {
+		t.Fatalf("the valid GET reached the server %d times, want 1", got)
+	}
+	if _, err := client.Get[probe](t.Context(), c, "/boom"); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("upstream failure err = %v, want it to trip the breaker", err)
+	}
+	if _, err := client.Get[probe](t.Context(), c, "/after"); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("call after a tripped breaker err = %v, want ErrCircuitOpen", err)
+	}
+}
