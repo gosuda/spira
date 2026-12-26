@@ -1,0 +1,53 @@
+package main_test
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	shopmain "github.com/gosuda/spira/example/shop"
+)
+
+func TestFailedSetupLeavesNoDatabaseBehind(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dsn := fmt.Sprintf("file:shop93-%d?mode=memory&cache=shared", time.Now().UnixNano())
+
+	fixture := openMemoryPool(t, dsn)
+	if _, err := db.Exec(ctx, fixture, "CREATE TABLE spira_migrations (bogus INTEGER)"); err != nil {
+		t.Fatalf("seed the conflicting bookkeeping table: %v", err)
+	}
+
+	setupErr := shopmain.SetupShopPoolForTest(ctx, dsn)
+	if setupErr == nil {
+		t.Fatalf("setup accepted the wrong-shaped bookkeeping table spira_migrations, want an error")
+	}
+
+	if err := fixture.Stop(ctx); err != nil {
+		t.Fatalf("stop fixture: %v", err)
+	}
+
+	probe := openMemoryPool(t, dsn)
+	if _, err := db.Exec(ctx, probe, "CREATE TABLE spira_migrations (bogus INTEGER)"); err != nil {
+		t.Fatalf("the failed setup left its database alive: %v", err)
+	}
+}
+
+func openMemoryPool(t *testing.T, dsn string) *db.Pool {
+	t.Helper()
+	pool, err := db.OpenSQLiteImmediate(dsn)
+	if err != nil {
+		panic(err)
+	}
+	if pool == nil {
+		panic("nil pool")
+	}
+	t.Cleanup(func() {
+		if err := pool.Stop(context.Background()); err != nil {
+			t.Logf("stop pool: %v", err)
+		}
+	})
+	return pool
+}

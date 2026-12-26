@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -353,20 +354,36 @@ func openShopPool(ctx context.Context, dsn string) (*db.Pool?, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("shop: open pool: no pool")
 	}
-	if err := pool.Start(boot); err != nil {
-		return nil, fmt.Errorf("shop: start pool: %w", err)
+	if err := prepareShopPool(boot, pool); err != nil {
+		return nil, errors.Join(err, stopShopPool(pool))
+	}
+	return pool, nil
+}
+
+func prepareShopPool(ctx context.Context, pool *db.Pool) error {
+	if err := pool.Start(ctx); err != nil {
+		return fmt.Errorf("shop: start pool: %w", err)
 	}
 	steps, err := migrate.Load(shopdb.FS())
 	if err != nil {
-		return nil, fmt.Errorf("shop: load migrations: %w", err)
+		return fmt.Errorf("shop: load migrations: %w", err)
 	}
-	if err := migrate.Apply(boot, pool, steps); err != nil {
-		return nil, fmt.Errorf("shop: apply migrations: %w", err)
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		return fmt.Errorf("shop: apply migrations: %w", err)
 	}
-	if err := store.PrepareAll(boot, pool); err != nil {
-		return nil, fmt.Errorf("shop: prepare store: %w", err)
+	if err := store.PrepareAll(ctx, pool); err != nil {
+		return fmt.Errorf("shop: prepare store: %w", err)
 	}
-	return pool, nil
+	return nil
+}
+
+func stopShopPool(pool *db.Pool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.Stop(ctx); err != nil {
+		return fmt.Errorf("shop: stop pool after failed setup: %w", err)
+	}
+	return nil
 }
 
 func loadShopTags(viteOrigin string) (*asset.Manifest?, view.Node, bool, error) {
