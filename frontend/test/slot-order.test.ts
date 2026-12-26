@@ -59,3 +59,26 @@ test("keep an orphan slot pending", async () => {
 	).toBe("wait");
 	expect(root.querySelector("template[data-spira-slot]")).not.toBeNull();
 });
+
+test("resolve a 33-level chain innermost first in one drain", () => {
+	const ids = Array.from(
+		{ length: 33 },
+		(_, index) => `s${String(index).padStart(16, "0")}-${index}`,
+	);
+	const templates = ids
+		.map((id, index) => {
+			const next = ids[index + 1];
+			const content = next
+				? `<spira-slot id="${next}">pending</spira-slot>`
+				: "ready";
+			return `<template data-spira-slot="${id}">${content}</template>`;
+		})
+		.reverse();
+	const root = document.createElement("div");
+	root.innerHTML = `<spira-slot id="${ids[0]}">wait</spira-slot>${templates.join("")}`;
+	installSlotMover(root);
+	const slots = root.querySelectorAll("spira-slot");
+	expect(slots).toHaveLength(33);
+	expect(slots.item(slots.length - 1)?.textContent).toBe("ready");
+	expect(root.querySelector("template[data-spira-slot]")).toBeNull();
+});
