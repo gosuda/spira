@@ -4,3 +4,6 @@ var Watch = watch
 var Frontend = frontend
 var PseudoVersion = pseudoVersion
 var SpiraVersionFor = spiraVersionFor
+var MoveEntriesWithRollback = moveEntriesWithRollback
+var RenameNoClobber = renameNoClobber
+var PublishFreshWithRename = publishFreshWithRename
