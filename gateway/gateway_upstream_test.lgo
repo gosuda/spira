@@ -928,8 +928,12 @@ type fetchResult struct {
 	err    error
 }
 
-func getStatusBody(url string) fetchResult {
-	resp, err := http.Get(url)
+func getStatusBody(ctx context.Context, url string) fetchResult {
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if rerr != nil {
+		return fetchResult{err: rerr}
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 	if err != nil {
 		return fetchResult{err: err}
 	}
@@ -966,7 +970,7 @@ func TestOnTimeHeadersSurviveTimerReleasedDuringFetchPause(t *testing.T) {
 	fetched := make(chan fetchResult, 1)
 	g, _ := rt.NewGroup(t.Context(), 1)
 	g.Go(func(ctx context.Context) error {
-		result := getStatusBody(gw.URL + "/shop/x")
+		result := getStatusBody(ctx, gw.URL + "/shop/x")
 		select {
 		case fetched <- result:
 		case <-ctx.Done():
