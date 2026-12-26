@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
-	"sync/atomic"
+	"logos/sync"
 	"testing"
 	"time"
 
@@ -34,7 +34,7 @@ func TestNextReturnsTheCancellationCauseOnAHijackedConnection(t *testing.T) {
 	defer cancel()
 	var nextErr error
 	var elapsed time.Duration
-	var watchdogFired atomic.Bool
+	var watchdogFired sync.Locked[bool]
 	run := func() error {
 		go group (t.Context()) {
 			go func() {
@@ -45,7 +45,7 @@ func TestNextReturnsTheCancellationCauseOnAHijackedConnection(t *testing.T) {
 			// Watchdog: if Next ignores cancellation, close the peer
 			// after 2s so the test fails instead of hanging the suite.
 			watchdog := time.AfterFunc(2*time.Second, func() {
-				watchdogFired.Store(true)
+				watchdogFired.WithLock(func(fired *bool) { *fired = true })
 				if cerr := peer.Close(); cerr != nil {
 					t.Logf("close peer: %v", cerr)
 				}
@@ -62,7 +62,9 @@ func TestNextReturnsTheCancellationCauseOnAHijackedConnection(t *testing.T) {
 	// If the watchdog fired, it closed the peer, so Next will have
 	// returned that error rather than context.Canceled. Assert on the
 	// returned error in that case, rather than only on elapsed time.
-	if watchdogFired.Load() && !errors.Is(nextErr, context.Canceled) {
+	fired := false
+	watchdogFired.WithLock(func(v *bool) { fired = *v })
+	if fired && !errors.Is(nextErr, context.Canceled) {
 		t.Fatalf("watchdog fired and Next err = %v, want context.Canceled", nextErr)
 	}
 	if !errors.Is(nextErr, context.Canceled) {
