@@ -997,85 +997,71 @@ func TestOnTimeHeadersSurviveTimerReleasedDuringFetchPause(t *testing.T) {
 	}
 }
 
-type countingBody struct {
-	closes atomic.Int64
-}
-
-func (c *countingBody) Read(_ []byte) (int, error) {
-	return 0, io.EOF
-}
-
-func (c *countingBody) Close() error {
-	c.closes.Add(1)
-	return nil
-}
-
-type blockedTransport struct {
-	entered chan struct{}
-	release chan struct{}
-	body    *countingBody
-}
-
-func (tr *blockedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+func TestLateResponseLosingToHeaderTimeoutIsAbandoned(t *testing.T) {
+	reached := make(chan struct{}, 1)
+	abandoned := make(chan error, 1)
+	up := httptest.NewServer(lateUpstream(reached, abandoned))
+	t.Cleanup(up.Close)
+	gw := serveGateway(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 200 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gw.URL+"/shop/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := &http.Client{Timeout: 3 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProblem(t, resp, "a response that lost to the header timeout")
 	select {
-	case tr.entered <- struct{}{}:
+	case <-reached:
 	default:
+		t.Fatal("the upstream never saw the request")
 	}
 	select {
-	case <-tr.release:
-	case <-req.Context().Done():
-		select {
-		case <-tr.release:
-		case <-time.After(time.Hour):
-		}
-	}
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: tr.body}, nil
-}
-
-func TestLateResponseLosingToHeaderTimeoutClosesBodyOnce(t *testing.T) {
-	body := &countingBody{}
-	tr := &blockedTransport{entered: make(chan struct{}, 1), release: make(chan struct{}), body: body}
-	previous := http.DefaultTransport
-	http.DefaultTransport = tr
-	t.Cleanup(func() { http.DefaultTransport = previous })
-	t.Cleanup(func() { guardClose(tr.release) })
-	r := replayRouter(t, []gateway.Route{{PathPrefix: "/shop", To: []string{"http://upstream.invalid"}}}, resilience.Policy{Timeout: 200 * time.Millisecond})
-	req := httptest.NewRequest(http.MethodGet, "http://example.com/shop/x", nil)
-	rec := httptest.NewRecorder()
-	done := make(chan int, 1)
-	g, _ := rt.NewGroup(t.Context(), 1)
-	g.Go(func(ctx context.Context) error {
-		r.ServeHTTP(rec, req)
-		select {
-		case done <- rec.Code:
-		case <-ctx.Done():
-		}
-		return nil
-	})
-	select {
-	case <-tr.entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the fetch never reached the transport")
-		return
-	}
-	time.Sleep(400 * time.Millisecond)
-	guardClose(tr.release)
-	select {
-	case code := <-done:
-		if code != http.StatusBadGateway {
-			t.Fatalf("status=%d want 502 for a response that lost to the header timeout", code)
-			return
+	case werr := <-abandoned:
+		if werr == nil {
+			t.Fatal("the upstream wrote its late response without error: the gateway did not abandon it")
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("the gateway never answered after the late response arrived")
-		return
+		t.Fatal("the upstream never reported its abandoned write")
 	}
-	if werr := g.Wait(); werr != nil {
-		t.Fatalf("serve group: %v", werr)
-		return
+}
+
+func lateUpstream(reached chan struct{}, abandoned chan error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reached <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
+		select {
+		case <-time.After(400 * time.Millisecond):
+			report(abandoned, writeLate(w))
+		case <-r.Context().Done():
+			select {
+			case abandoned <- r.Context().Err():
+			default:
+			}
+			return
+		}
 	}
-	if n := body.closes.Load(); n != 1 {
-		t.Fatalf("the losing response body closed %d times, want 1", n)
-		return
+}
+
+func writeLate(w http.ResponseWriter) error {
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write([]byte("late"))
+	if err == nil {
+		err = http.NewResponseController(w).Flush()
+	}
+	return err
+}
+
+func report(ch chan error, err error) {
+	select {
+	case ch <- err:
+	default:
 	}
 }
