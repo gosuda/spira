@@ -1,0 +1,35 @@
+package cart_test
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func TestStaleRemoveLeavesAReplacementItem(t *testing.T) {
+	pool := openPool(t)
+	if pool == nil {
+		return
+	}
+	router := testRouter(pool)
+	added := postForm(t, router, "/cart/items", formCall{values: addValues("1", "1")})
+	cookies := added.Result().Cookies()
+	postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	replaced := postForm(t, router, "/cart/items", formCall{values: addValues("2", "1"), cookies: cookies})
+	if replaced.Code != http.StatusOK && replaced.Code != http.StatusSeeOther && replaced.Code != http.StatusCreated {
+		t.Fatalf("adding the replacement status = %d", replaced.Code)
+	}
+	stale := postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	if stale.Code != http.StatusOK {
+		t.Fatalf("stale remove status = %d, want 200", stale.Code)
+	}
+	page := getWith(t, router, "/cart", cookies).Body.String()
+	if !strings.Contains(page, "Gadget") {
+		t.Fatalf("the stale remove deleted the replacement line: %s", page)
+	}
+	postForm(t, router, "/cart/items/2/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	if page = getWith(t, router, "/cart", cookies).Body.String(); !strings.Contains(page, "empty") {
+		t.Fatalf("the fresh form did not remove the replacement: %s", page)
+	}
+}

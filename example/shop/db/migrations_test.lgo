@@ -150,6 +150,10 @@ func TestLoadReturnsStepsInOrder(t *testing.T) {
 		"0005_create_orders",
 		"0006_create_order_lines",
 		"0007_add_order_note",
+		"0008_create_cart_items_rebuild",
+		"0009_copy_cart_items",
+		"0010_drop_cart_items",
+		"0011_rename_cart_items",
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("Load returned %d steps, want %d", len(steps), len(want))
@@ -176,8 +180,8 @@ func TestApplyAppliesAndReapplies(t *testing.T) {
 		return
 	}
 	before := tableNames(t, pool)
-	if len(before) != 7 {
-		t.Fatalf("tables after Apply = %v, want 6 user tables plus spira_migrations", before)
+	if len(before) != 8 {
+		t.Fatalf("tables after Apply = %v, want 6 user tables plus spira_migrations and sqlite_sequence", before)
 		return
 	}
 	if err := migrate.Apply(bounded(t), pool, steps); err != nil {
