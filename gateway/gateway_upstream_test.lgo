@@ -921,3 +921,163 @@ func TestGatewayClientDeadlineFailsFast(t *testing.T) {
 		return
 	}
 }
+
+type fetchResult struct {
+	status int
+	body   string
+	err    error
+}
+
+func getStatusBody(url string) fetchResult {
+	resp, err := http.Get(url)
+	if err != nil {
+		return fetchResult{err: err}
+	}
+	data, rerr := io.ReadAll(resp.Body)
+	cerr := resp.Body.Close()
+	result := fetchResult{status: resp.StatusCode, body: string(data), err: rerr}
+	if result.err == nil {
+		result.err = cerr
+	}
+	return result
+}
+
+func TestOnTimeHeadersSurviveTimerReleasedDuringFetchPause(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte("on-time")); err != nil {
+			t.Errorf("upstream write: %v", err)
+		}
+	}))
+	t.Cleanup(up.Close)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	restore := gateway.SetAfterHeaderRecordedForTest(func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+	})
+	t.Cleanup(restore)
+	gw := serveGateway(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 300 * time.Millisecond})
+	t.Cleanup(func() { guardClose(release) })
+	fetched := make(chan fetchResult, 1)
+	g, _ := rt.NewGroup(t.Context(), 1)
+	g.Go(func(ctx context.Context) error {
+		result := getStatusBody(gw.URL + "/shop/x")
+		select {
+		case fetched <- result:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fetch never reached the after-headers pause")
+	}
+	time.Sleep(600 * time.Millisecond)
+	guardClose(release)
+	var result fetchResult
+	select {
+	case result = <-fetched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the client call never returned after the fetch resumed")
+	}
+	if werr := g.Wait(); werr != nil {
+		t.Fatalf("client group: %v", werr)
+	}
+	if result.err != nil {
+		t.Fatalf("client GET: %v", result.err)
+	}
+	if result.status != http.StatusOK {
+		t.Fatalf("status=%d want 200", result.status)
+	}
+	if result.body != "on-time" {
+		t.Fatalf("body=%q want on-time", result.body)
+	}
+}
+
+type countingBody struct {
+	closes atomic.Int64
+}
+
+func (c *countingBody) Read(_ []byte) (int, error) {
+	return 0, io.EOF
+}
+
+func (c *countingBody) Close() error {
+	c.closes.Add(1)
+	return nil
+}
+
+type blockedTransport struct {
+	entered chan struct{}
+	release chan struct{}
+	body    *countingBody
+}
+
+func (tr *blockedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	select {
+	case tr.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-tr.release:
+	case <-req.Context().Done():
+		select {
+		case <-tr.release:
+		case <-time.After(time.Hour):
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: tr.body}, nil
+}
+
+func TestLateResponseLosingToHeaderTimeoutClosesBodyOnce(t *testing.T) {
+	body := &countingBody{}
+	tr := &blockedTransport{entered: make(chan struct{}, 1), release: make(chan struct{}), body: body}
+	previous := http.DefaultTransport
+	http.DefaultTransport = tr
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	t.Cleanup(func() { guardClose(tr.release) })
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/shop", To: []string{"http://upstream.invalid"}}}, resilience.Policy{Timeout: 200 * time.Millisecond})
+	req := httptest.NewRequest(http.MethodGet, "http://example.com/shop/x", nil)
+	rec := httptest.NewRecorder()
+	done := make(chan int, 1)
+	g, _ := rt.NewGroup(t.Context(), 1)
+	g.Go(func(ctx context.Context) error {
+		r.ServeHTTP(rec, req)
+		select {
+		case done <- rec.Code:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	select {
+	case <-tr.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fetch never reached the transport")
+		return
+	}
+	time.Sleep(400 * time.Millisecond)
+	guardClose(tr.release)
+	select {
+	case code := <-done:
+		if code != http.StatusBadGateway {
+			t.Fatalf("status=%d want 502 for a response that lost to the header timeout", code)
+			return
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the gateway never answered after the late response arrived")
+		return
+	}
+	if werr := g.Wait(); werr != nil {
+		t.Fatalf("serve group: %v", werr)
+		return
+	}
+	if n := body.closes.Load(); n != 1 {
+		t.Fatalf("the losing response body closed %d times, want 1", n)
+		return
+	}
+}

@@ -17,3 +17,11 @@ func HeadersLateForTest(done time.Time, deadline time.Time) bool {
 func PeekEmptyForTest(req *http.Request, wait time.Duration) (bool, io.ReadCloser, error?) {
 	return peekEmpty(req, wait)
 }
+
+func SetAfterHeaderRecordedForTest(hook func()) func() {
+	prev := afterHeaderRecorded.Load()
+	afterHeaderRecorded.Store(&hook)
+	return func() {
+		afterHeaderRecorded.Store(prev)
+	}
+}

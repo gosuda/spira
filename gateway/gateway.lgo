@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"logos/rt"
@@ -335,14 +336,14 @@ func peekEmpty(req *http.Request, wait time.Duration) (bool, io.ReadCloser, erro
 	defer timer.Stop()
 	select {
 	case got := <-seen:
+		if got.err != nil && !errors.Is(got.err, io.EOF) {
+			return false, nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: read body of unknown length: %w", got.err))
+		}
 		if got.n > 0 {
 			kept := bytes.NewReader(got.first[:got.n])
 			return false, &pushedBody{Reader: io.MultiReader(kept, req.Body), closer: req.Body}, nil
 		}
-		if errors.Is(got.err, io.EOF) {
-			return true, http.NoBody, nil
-		}
-		return false, nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: read body of unknown length: %w", got.err))
+		return true, http.NoBody, nil
 	case <-timer.C:
 		interruptBodyRead(req.Context())
 		return false, nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: body of unknown length yielded nothing in %s", wait))
@@ -359,6 +360,9 @@ func (rl *relay) send(req *http.Request, u *upstream) (*http.Response?, error) {
 	})
 }
 
+// afterHeaderRecorded pauses fetchUpstream after it records a completed header wait and before it notifies the watcher; tests install it to release the timer inside that window.
+var afterHeaderRecorded atomic.Pointer[func()]
+
 type delivery struct {
 	upstream *relay
 	demand   *http.Request
@@ -367,13 +371,14 @@ type delivery struct {
 	settled  chan struct{}
 	deadline time.Time
 	state    sync.Locked[deliveryState]
-	fired    sync.Locked[bool]
 }
 
 type deliveryState struct {
-	resp  *http.Response?
-	fault error
-	done  time.Time
+	resp     *http.Response?
+	fault    error
+	done     time.Time
+	decided  bool
+	timedOut bool
 }
 
 func (rl *relay) deliver(req *http.Request, base *url.URL) (*http.Response?, error) {
@@ -386,15 +391,15 @@ func (rl *relay) deliver(req *http.Request, base *url.URL) (*http.Response?, err
 	}
 	var got deliveryState
 	d.state.WithLock(func(slot *deliveryState) { got = *slot })
-	exceeded := false
-	if req.Context().Err() == nil {
-		d.fired.WithLock(func(mark *bool) { exceeded = *mark })
+	if got.timedOut {
+		cancel()
+		if req.Context().Err() != nil {
+			return nil, ErrBadGateway.Wrap(req.Context().Err())
+		}
+		return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream headers exceeded %s", rl.timeout))
 	}
 	if got.fault != nil {
 		cancel()
-		if exceeded {
-			return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream headers exceeded %s", rl.timeout))
-		}
 		return nil, ErrBadGateway.Wrap(got.fault)
 	}
 	upstream := got.resp
@@ -402,7 +407,7 @@ func (rl *relay) deliver(req *http.Request, base *url.URL) (*http.Response?, err
 		cancel()
 		return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream answered without a response"))
 	}
-	if exceeded || headersLate(got.done, deadline) {
+	if headersLate(got.done, deadline) {
 		cancel()
 		upstream.Body.Close()?
 		return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream headers exceeded %s", rl.timeout))
@@ -421,31 +426,55 @@ func headersLate(done time.Time, deadline time.Time) bool {
 }
 
 func (d *delivery) fetchUpstream() error {
-	defer close(d.settled)
 	resp, err := http.DefaultTransport.RoundTrip(d.upstream.outbound(d.demand, d.target, d.slot))
-	d.state.WithLock(func(slot *deliveryState) {
-		slot.resp = resp
-		slot.fault = err
-		slot.done = time.Now()
-	})
+	if d.settleFetch(resp, err, time.Now()) {
+		if hook := afterHeaderRecorded.Load(); hook != nil && *hook != nil { (*hook)() }
+		close(d.settled)
+	} else if resp != nil && resp.Body != nil {
+		resp.Body.Close()?
+	}
 	return nil
 }
 
 func (d *delivery) watchTimeout(ctx context.Context, cancel context.CancelFunc) error {
-	timer := time.NewTimer(d.upstream.timeout)
+	timer := time.NewTimer(time.Until(d.deadline))
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		select {
-		case <-d.settled:
-		default:
-			d.fired.WithLock(func(mark *bool) { *mark = true })
-			cancel()
-		}
+		if ctx.Err() != nil { return nil }
+		if d.settleTimeout() { close(d.settled); cancel() }
 	case <-d.settled:
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+func (d *delivery) settleFetch(resp *http.Response?, fault error, done time.Time) bool {
+	won := false
+	d.state.WithLock(func(slot *deliveryState) {
+		if slot.decided {
+			return
+		}
+		slot.resp = resp
+		slot.fault = fault
+		slot.done = done
+		slot.decided = true
+		won = true
+	})
+	return won
+}
+
+func (d *delivery) settleTimeout() bool {
+	won := false
+	d.state.WithLock(func(slot *deliveryState) {
+		if slot.decided {
+			return
+		}
+		slot.timedOut = true
+		slot.decided = true
+		won = true
+	})
+	return won
 }
 
 type releasingBody struct {
