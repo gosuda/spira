@@ -29,10 +29,7 @@ type fingerprintPlan struct {
 func fingerprint(ctx context.Context, p *db.Pool) (string, error) {
 	var parts []string
 	for _, plan := range fingerprintPlans(p.Dialect()) {
-		lines, err := fingerprintPlanRows(ctx, p, plan)
-		if err != nil {
-			return "", err
-		}
+		lines := fingerprintPlanRows(ctx, p, plan)?
 		parts = append(parts, lines...)
 	}
 	slices.Sort(parts)
@@ -40,10 +37,7 @@ func fingerprint(ctx context.Context, p *db.Pool) (string, error) {
 }
 
 func fingerprintPlanRows(ctx context.Context, p *db.Pool, plan fingerprintPlan) ([]string, error) {
-	raw, err := queryRawRows(ctx, p, plan.query)
-	if err != nil {
-		return nil, err
-	}
+	raw := queryRawRows(ctx, p, plan.query)?
 	switch plan.kind {
 	case fingerprintMSSQLIndexes:
 		return groupMSSQLIndexRows(raw)
@@ -66,10 +60,7 @@ func queryRawRows(ctx context.Context, p *db.Pool, query string) ([][]sql.NullSt
 	var out [][]sql.NullString
 	var scanner fingerprintScanner
 	for rows.Next() {
-		vals, err := scanner.scanValues(rows)
-		if err != nil {
-			return nil, err
-		}
+		vals := scanner.scanValues(rows)?
 		out = append(out, vals)
 	}
 	if err := rows.Err(); err != nil {
@@ -161,37 +152,31 @@ type mssqlIndexGroup struct {
 }
 
 func groupMSSQLIndexRows(raw [][]sql.NullString) ([]string, error) {
-	groups := make(map[mssqlIndexKey]*mssqlIndexGroup)
-	var order []mssqlIndexKey
+	byKey := make(map[mssqlIndexKey]int)
+	var groups []mssqlIndexGroup
 	for _, row := range raw {
-		if err := addMSSQLIndexRow(groups, &order, row); err != nil {
-			return nil, err
-		}
+		groups = addMSSQLIndexRow(byKey, groups, row)?
 	}
-	out := make([]string, 0, len(order))
-	for _, k := range order {
-		out = append(out, formatMSSQLIndexGroup(groups[k]))
+	out := make([]string, 0, len(groups))
+	for i := range groups {
+		out = append(out, formatMSSQLIndexGroup(&groups[i]))
 	}
 	slices.Sort(out)
 	return out, nil
 }
 
-func addMSSQLIndexRow(groups map[mssqlIndexKey]*mssqlIndexGroup, order *[]mssqlIndexKey, row []sql.NullString) error {
+func addMSSQLIndexRow(byKey map[mssqlIndexKey]int, groups []mssqlIndexGroup, row []sql.NullString) ([]mssqlIndexGroup, error) {
 	if len(row) != 15 {
-		return ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql index columns = %d, want 15", len(row)))
+		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql index columns = %d, want 15", len(row)))
 	}
-	keyOrd, err := parseMSSQLInt(row[10], "key_ordinal")
-	if err != nil {
-		return err
-	}
-	idxColID, err := parseMSSQLInt(row[11], "index_column_id")
-	if err != nil {
-		return err
-	}
+	keyOrd := parseMSSQLInt(row[10], "key_ordinal")?
+	idxColID := parseMSSQLInt(row[11], "index_column_id")?
 	k := mssqlIndexKey{objectID: row[0].String, indexID: row[1].String}
-	g, ok := groups[k]
+	idx, ok := byKey[k]
 	if !ok {
-		g = &mssqlIndexGroup{
+		idx = len(groups)
+		byKey[k] = idx
+		groups = append(groups, mssqlIndexGroup{
 			tableName:          row[2].String,
 			normName:           mssqlNormalizedName(row[3].String, row[4].String),
 			typeDesc:           row[5].String,
@@ -199,9 +184,7 @@ func addMSSQLIndexRow(groups map[mssqlIndexKey]*mssqlIndexGroup, order *[]mssqlI
 			isPrimaryKey:       row[7].String,
 			isUniqueConstraint: row[8].String,
 			filterDef:          row[9].String,
-		}
-		groups[k] = g
-		*order = append(*order, k)
+		})
 	}
 	col := mssqlIndexColumn{
 		keyOrdinal:    keyOrd,
@@ -211,11 +194,11 @@ func addMSSQLIndexRow(groups map[mssqlIndexKey]*mssqlIndexGroup, order *[]mssqlI
 		name:          row[14].String,
 	}
 	if col.included {
-		g.includes = append(g.includes, col)
+		groups[idx].includes = append(groups[idx].includes, col)
 	} else {
-		g.keys = append(g.keys, col)
+		groups[idx].keys = append(groups[idx].keys, col)
 	}
-	return nil
+	return groups, nil
 }
 
 func formatMSSQLIndexGroup(g *mssqlIndexGroup) string {
@@ -277,49 +260,44 @@ type mssqlFKGroup struct {
 }
 
 func groupMSSQLForeignKeyRows(raw [][]sql.NullString) ([]string, error) {
-	groups := make(map[string]*mssqlFKGroup)
-	var order []string
+	byID := make(map[string]int)
+	var groups []mssqlFKGroup
 	for _, row := range raw {
-		if err := addMSSQLForeignKeyRow(groups, &order, row); err != nil {
-			return nil, err
-		}
+		groups = addMSSQLForeignKeyRow(byID, groups, row)?
 	}
-	out := make([]string, 0, len(order))
-	for _, id := range order {
-		out = append(out, formatMSSQLForeignKeyGroup(groups[id]))
+	out := make([]string, 0, len(groups))
+	for i := range groups {
+		out = append(out, formatMSSQLForeignKeyGroup(&groups[i]))
 	}
 	slices.Sort(out)
 	return out, nil
 }
 
-func addMSSQLForeignKeyRow(groups map[string]*mssqlFKGroup, order *[]string, row []sql.NullString) error {
+func addMSSQLForeignKeyRow(byID map[string]int, groups []mssqlFKGroup, row []sql.NullString) ([]mssqlFKGroup, error) {
 	if len(row) != 11 {
-		return ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql fk columns = %d, want 11", len(row)))
+		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql fk columns = %d, want 11", len(row)))
 	}
-	ord, err := parseMSSQLInt(row[8], "constraint_column_id")
-	if err != nil {
-		return err
-	}
+	ord := parseMSSQLInt(row[8], "constraint_column_id")?
 	id := row[0].String
-	g, ok := groups[id]
+	idx, ok := byID[id]
 	if !ok {
-		g = &mssqlFKGroup{
+		idx = len(groups)
+		byID[id] = idx
+		groups = append(groups, mssqlFKGroup{
 			parentTable:  row[1].String,
 			normName:     mssqlNormalizedName(row[2].String, row[3].String),
 			refSchema:    row[4].String,
 			refTable:     row[5].String,
 			updateAction: row[6].String,
 			deleteAction: row[7].String,
-		}
-		groups[id] = g
-		*order = append(*order, id)
+		})
 	}
-	g.cols = append(g.cols, mssqlFKColumn{
+	groups[idx].cols = append(groups[idx].cols, mssqlFKColumn{
 		ordinal: ord,
 		parent:  row[9].String,
 		ref:     row[10].String,
 	})
-	return nil
+	return groups, nil
 }
 
 func formatMSSQLForeignKeyGroup(g *mssqlFKGroup) string {
