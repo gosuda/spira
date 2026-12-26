@@ -196,6 +196,7 @@ Use `inertia.Once` and `inertia.Scroll` directly. Applications do not import `pr
 - `ClearHistory` and `PreserveFragment` MUST set their flags on that page only.
 - Redirects and version conflicts MUST preserve unread flash, field errors and history flags.
 - A prefetch MUST NOT read or delete the carry cookie.
+- A HEAD MUST NOT read or delete the carry cookie: it carries no page body, so the flash, the field errors and the history flags remain for the next visit that renders a page.
 - The carry cookie MUST use `__Host-spira-inertia`, `Path=/`, `Secure`, `HttpOnly`, `SameSite=Lax` and `Max-Age=300`.
 - The next page MUST delete a consumed or invalid cookie.
 - Applications MUST NOT use the unsigned carry cookie to authorize operations.
