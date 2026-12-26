@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -78,101 +77,33 @@ func (c *Client) payload(req ai.Request, stream bool) ([]byte, error) {
 	}
 	return payload, nil
 }
-func retryAttempts(policy resilience.Policy) int {
-	if r := policy.Retry; r != nil && r.Attempts > 1 {
-		return r.Attempts
-	}
-	return 1
-}
-
-func pauseBeforeRetry(ctx context.Context, retry resilience.Retry?, attempt int, hold time.Time) error {
-	wait := time.Duration(0)
-	if retry != nil {
-		wait = retryJitter(retry, attempt-1)
-	}
-	until := time.Now().Add(wait)
-	if hold.After(until) {
-		until = hold
-	}
-	return holdUntil(ctx, until)
-}
-
-func retryBackoff(r resilience.Retry, retries int) time.Duration {
-	c := r.Base
-	for range retries {
-		if c > r.Max/2 {
-			return r.Max
-		}
-		c *= 2
-	}
-	return min(c, r.Max)
-}
-
-func retryJitter(r resilience.Retry, retries int) time.Duration {
-	ceiling := retryBackoff(r, retries)
-	if ceiling <= 0 {
-		return 0
-	}
-	return time.Duration(rand.Int64N(int64(ceiling)))
-}
-
-func stopRetrying(ctx context.Context, err error) bool {
-	return callerFault(err) || errors.Is(err, ErrProviderTooLarge) || errors.Is(err, ErrInvalidRequest) || errors.Is(err, resilience.ErrCircuitOpen) || ctx.Err() != nil
-}
-
-func extendHold(hold time.Time, err error) time.Time {
-	if wait := deferredWait(err); wait > 0 {
-		if when := time.Now().Add(wait); when.After(hold) {
-			return when
-		}
-	}
-	return hold
-}
-
-func retryWithHold[T any](ctx context.Context, c *Client, call func(actx context.Context) (T, error)) (T, error) {
-	var zero T
-	policy := c.streamPolicy()
-	single := policy
-	single.Retry = nil
-	var hold time.Time
-	var last error
-	for i := range retryAttempts(policy) {
-		if i > 0 {
-			if err := pauseBeforeRetry(ctx, policy.Retry, i, hold); err != nil {
-				return zero, errors.Join(last, ErrProviderError.Wrap(err))
-			}
-		}
-		value, err := resilience.Do[T](ctx, single, call)
-		if err == nil {
-			return value, nil
-		}
-		last = err
-		hold = extendHold(hold, err)
-		if stopRetrying(ctx, err) {
-			return zero, err
-		}
-	}
-	return zero, last
-}
-
 func (c *Client) Chat(ctx context.Context, req ai.Request) (ai.Reply, error) {
 	payload, err := c.payload(req, false)
 	if err != nil {
 		return ai.Reply{}, ErrInvalidRequest.Wrap(err)
 	}
+	var hold time.Time
 	budget := time.Duration(0)
 	if retry := c.Policy.Retry; retry != nil {
 		budget = retry.Max
 	}
-	out, err := retryWithHold[chatResponse](ctx, c, func(actx context.Context) (chatResponse, error) {
-		value, perr := c.post(actx, payload, budget)
-		if perr == nil {
+	policy := c.attemptPolicy()
+	policy.BeforeAttempt = chainHooks(policy.BeforeAttempt, func(ctx context.Context) error { return holdUntil(ctx, hold) })
+	out, err := resilience.Do[chatResponse](ctx, policy, func(actx context.Context) (chatResponse, error) {
+		value, err := c.post(actx, payload, budget)
+		if err == nil {
 			return value, nil
 		}
-		if callerFault(perr) || errors.Is(perr, ErrProviderTooLarge) || errors.Is(perr, ErrInvalidRequest) {
-			return chatResponse{}, resilience.Ignored(perr)
+		if wait := deferredWait(err); wait > 0 {
+			when := time.Now().Add(wait)
+			if when.After(hold) {
+				hold = when
+			}
 		}
-		return chatResponse{}, perr
+		if callerFault(err) || errors.Is(err, ErrProviderTooLarge) || errors.Is(err, ErrInvalidRequest) {
+			return chatResponse{}, resilience.Ignored(err)
+		}
+		return chatResponse{}, err
 	})
 	if err != nil {
 		return ai.Reply{}, err
@@ -193,8 +124,9 @@ func (c *Client) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 	var hold time.Time
 	outerCtx, cancelOuter := context.WithCancelCause(ctx)
 	defer cancelOuter(nil)
-	policy := c.streamPolicy()
-	head, err := retryWithHold[streamHead](ctx, c, c.headCall(headAttempt{ctx: ctx, payload: payload, budget: budget, hold: &hold, outer: outerCtx}))
+	policy := c.attemptPolicy()
+	policy.BeforeAttempt = chainHooks(policy.BeforeAttempt, func(ctx context.Context) error { return holdUntil(ctx, hold) })
+	head, err := resilience.Do[streamHead](ctx, policy, c.headCall(headAttempt{ctx: ctx, payload: payload, budget: budget, hold: &hold, outer: outerCtx}))
 	if err != nil {
 		yield ai.Chunk{}, err
 		return
@@ -211,7 +143,7 @@ func (c *Client) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 	}
 }
 
-func (c *Client) streamPolicy() resilience.Policy {
+func (c *Client) attemptPolicy() resilience.Policy {
 	policy := c.Policy
 	if policy.Timeout <= 0 {
 		policy.Timeout = 10 * time.Second
@@ -426,6 +358,17 @@ func sameOrigin(a *url.URL, b *url.URL) bool {
 }
 
 var errRedirects = errors.New("ai/anthropic: stopped after 10 redirects")
+
+func chainHooks(first, second func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if first != nil {
+			if err := first(ctx); err != nil {
+				return err
+			}
+		}
+		return second(ctx)
+	}
+}
 
 func holdUntil(ctx context.Context, at time.Time) error {
 	wait := time.Until(at)

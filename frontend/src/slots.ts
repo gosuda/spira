@@ -1,70 +1,61 @@
-function indexSlots(root: ParentNode): Map<string, HTMLElement> {
-	const index = new Map<string, HTMLElement>();
-	for (const slot of root.querySelectorAll<HTMLElement>("spira-slot")) {
-		const id = slot.getAttribute("id");
-		if (id !== null && !index.has(id)) {
-			index.set(id, slot);
+type SlotIndex = Map<string, HTMLElement>;
+
+function indexSlots(into: SlotIndex, scope: ParentNode): void {
+	if (scope instanceof HTMLElement && scope.tagName === "SPIRA-SLOT") {
+		const id = scope.getAttribute("id");
+		if (id !== null && !into.has(id)) {
+			into.set(id, scope);
 		}
 	}
-	return index;
-}
-
-function addNewSlots(
-	nodes: readonly Node[],
-	index: Map<string, HTMLElement>,
-): void {
-	for (const node of nodes) {
-		if (!(node instanceof Element)) {
-			continue;
-		}
-		if (node.tagName.toLowerCase() === "spira-slot") {
-			const id = node.getAttribute("id");
-			if (id !== null && !index.has(id)) {
-				index.set(id, node as HTMLElement);
-			}
-		}
-		for (const slot of node.querySelectorAll<HTMLElement>("spira-slot")) {
-			const id = slot.getAttribute("id");
-			if (id !== null && !index.has(id)) {
-				index.set(id, slot);
-			}
+	for (const candidate of Array.from(
+		scope.querySelectorAll<HTMLElement>("spira-slot"),
+	)) {
+		const id = candidate.getAttribute("id");
+		if (id !== null && !into.has(id)) {
+			into.set(id, candidate);
 		}
 	}
 }
 
 export function installSlotMover(root: ParentNode = document): void {
-	const move = (): void => {
-		const slots = indexSlots(root);
-		let pending = Array.from(
+	const pass = (): boolean => {
+		let installed = false;
+		const slots: SlotIndex = new Map();
+		indexSlots(slots, root);
+		for (const template of Array.from(
 			root.querySelectorAll<HTMLTemplateElement>("template[data-spira-slot]"),
-		);
-		let progressed = true;
-		while (progressed && pending.length > 0) {
-			progressed = false;
-			const nextPending: HTMLTemplateElement[] = [];
-			for (const template of pending) {
-				const id = template.dataset.spiraSlot;
-				if (id === undefined) {
-					continue;
-				}
-				const slot = slots.get(id);
-				if (slot === undefined || !root.contains(slot)) {
-					if (slot !== undefined) {
-						slots.delete(id);
-					}
-					nextPending.push(template);
-					continue;
-				}
-				for (const child of Array.from(slot.childNodes)) {
-					child.remove();
-				}
-				const moved = Array.from(template.content.childNodes);
-				slot.append(...moved);
-				template.remove();
-				addNewSlots(moved, slots);
-				progressed = true;
+		)) {
+			const id = template.dataset.spiraSlot;
+			if (id === undefined) {
+				continue;
 			}
-			pending = nextPending;
+			const slot = slots.get(id);
+			if (slot === undefined || !root.contains(slot)) {
+				continue;
+			}
+			for (const child of Array.from(slot.childNodes)) {
+				child.remove();
+			}
+			const inserted = Array.from(template.content.childNodes);
+			slot.append(...inserted);
+			for (const node of inserted) {
+				if (node instanceof Element) {
+					indexSlots(slots, node);
+				}
+			}
+			installed = true;
+			template.remove();
+		}
+		return installed;
+	};
+
+	const maxInstallPassesPerDrain = 1024;
+
+	const move = (): void => {
+		for (let iteration = 0; iteration < maxInstallPassesPerDrain; iteration++) {
+			if (!pass()) {
+				break;
+			}
 		}
 	};
 
