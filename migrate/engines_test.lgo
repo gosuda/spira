@@ -301,3 +301,20 @@ func TestEngineCheckReversibleMSSQLIndexIdentity(t *testing.T) {
 	}
 	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, steps), "0003_idx_identity")
 }
+
+func TestEngineCheckReversibleMSSQLIndexCreationOrder(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	steps := []migrate.Step{
+		{Name: "0001_idx_order_base", Up: "EXEC('CREATE TABLE rev_idx_order (a BIGINT, b BIGINT); CREATE INDEX rev_index_a ON rev_idx_order (a); CREATE INDEX rev_index_b ON rev_idx_order (b)')", Down: "DROP TABLE rev_idx_order"},
+		{Name: "0002_idx_order_recreate", Up: "DROP TABLE rev_idx_order", Down: "EXEC('CREATE TABLE rev_idx_order (a BIGINT, b BIGINT); CREATE INDEX rev_index_b ON rev_idx_order (b); CREATE INDEX rev_index_a ON rev_idx_order (a)')"},
+	}
+	if err := migrate.CheckReversible(ctx, pool, steps); err != nil {
+		t.Fatalf("CheckReversible(index creation order) = %v", err)
+		return
+	}
+}
