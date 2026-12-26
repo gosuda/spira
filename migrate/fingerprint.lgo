@@ -256,6 +256,8 @@ type mssqlFKGroup struct {
 	refTable     string
 	updateAction string
 	deleteAction string
+	isDisabled   string
+	isNotTrusted string
 	cols         []mssqlFKColumn
 }
 
@@ -274,8 +276,8 @@ func groupMSSQLForeignKeyRows(raw [][]sql.NullString) ([]string, error) {
 }
 
 func addMSSQLForeignKeyRow(byID map[string]int, groups []mssqlFKGroup, row []sql.NullString) ([]mssqlFKGroup, error) {
-	if len(row) != 11 {
-		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql fk columns = %d, want 11", len(row)))
+	if len(row) != 13 {
+		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql fk columns = %d, want 13", len(row)))
 	}
 	ord := parseMSSQLInt(row[8], "constraint_column_id")?
 	id := row[0].String
@@ -290,6 +292,8 @@ func addMSSQLForeignKeyRow(byID map[string]int, groups []mssqlFKGroup, row []sql
 			refTable:     row[5].String,
 			updateAction: row[6].String,
 			deleteAction: row[7].String,
+			isDisabled:   row[11].String,
+			isNotTrusted: row[12].String,
 		})
 	}
 	groups[idx].cols = append(groups[idx].cols, mssqlFKColumn{
@@ -315,6 +319,8 @@ func formatMSSQLForeignKeyGroup(g *mssqlFKGroup) string {
 		strings.Join(colParts, ","),
 		g.updateAction,
 		g.deleteAction,
+		g.isDisabled,
+		g.isNotTrusted,
 	})
 }
 
@@ -342,7 +348,7 @@ func mssqlNormalizedName(name string, systemNamed string) string {
 
 const (
 	mssqlIndexFingerprintQuery = "SELECT CAST(t.object_id AS BIGINT), CAST(i.index_id AS BIGINT), t.name, COALESCE(i.name, ''), CASE WHEN COALESCE(CAST(kc.is_system_named AS INT), 0) = 1 THEN '1' ELSE '0' END, i.type_desc, CAST(i.is_unique AS INT), CAST(i.is_primary_key AS INT), CAST(i.is_unique_constraint AS INT), COALESCE(i.filter_definition, ''), CAST(ic.key_ordinal AS INT), CAST(ic.index_column_id AS INT), CAST(ic.is_included_column AS INT), CAST(ic.is_descending_key AS INT), c.name FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.indexes i ON i.object_id = t.object_id AND i.type > 0 LEFT JOIN sys.key_constraints kc ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id WHERE s.name = SCHEMA_NAME()"
-	mssqlFKFingerprintQuery    = "SELECT CAST(fk.object_id AS BIGINT), pt.name, fk.name, CASE WHEN fk.is_system_named = 1 THEN '1' ELSE '0' END, rs.name, rt.name, fk.update_referential_action_desc, fk.delete_referential_action_desc, CAST(fkc.constraint_column_id AS INT), pc.name, rc.name FROM sys.foreign_key_columns fkc JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id JOIN sys.tables pt ON pt.object_id = fkc.parent_object_id JOIN sys.schemas ps ON ps.schema_id = pt.schema_id JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id JOIN sys.schemas rs ON rs.schema_id = rt.schema_id JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id WHERE ps.name = SCHEMA_NAME()"
+	mssqlFKFingerprintQuery    = "SELECT CAST(fk.object_id AS BIGINT), pt.name, fk.name, CASE WHEN fk.is_system_named = 1 THEN '1' ELSE '0' END, rs.name, rt.name, fk.update_referential_action_desc, fk.delete_referential_action_desc, CAST(fkc.constraint_column_id AS INT), pc.name, rc.name, CAST(fk.is_disabled AS INT), CAST(fk.is_not_trusted AS INT) FROM sys.foreign_key_columns fkc JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id JOIN sys.tables pt ON pt.object_id = fkc.parent_object_id JOIN sys.schemas ps ON ps.schema_id = pt.schema_id JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id JOIN sys.schemas rs ON rs.schema_id = rt.schema_id JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id WHERE ps.name = SCHEMA_NAME()"
 )
 
 func fingerprintPlans(d db.Dialect) []fingerprintPlan {
@@ -351,8 +357,8 @@ func fingerprintPlans(d db.Dialect) []fingerprintPlan {
 		{query: "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'"},
 	}
 	case db.Postgres => []fingerprintPlan{
-		{query: "SELECT 'col', table_name, ordinal_position, column_name, data_type, udt_name, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema()"},
-		{query: "SELECT 'con', tc.table_name, tc.constraint_name, tc.constraint_type, COALESCE(kcu.ordinal_position, 0), COALESCE(kcu.column_name, ''), COALESCE(ccu.table_name, ''), COALESCE(ccu.column_name, ''), COALESCE(rc.update_rule, ''), COALESCE(rc.delete_rule, '') FROM information_schema.table_constraints tc LEFT JOIN information_schema.key_column_usage kcu ON tc.constraint_schema = kcu.constraint_schema AND tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name LEFT JOIN information_schema.constraint_column_usage ccu ON tc.constraint_schema = ccu.constraint_schema AND tc.constraint_name = ccu.constraint_name AND tc.constraint_type = 'FOREIGN KEY' LEFT JOIN information_schema.referential_constraints rc ON tc.constraint_schema = rc.constraint_schema AND tc.constraint_name = rc.constraint_name WHERE tc.table_schema = current_schema() AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')"},
+		{query: "SELECT 'col', table_name, ROW_NUMBER() OVER (PARTITION BY table_name ORDER BY ordinal_position), column_name, data_type, udt_name, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema()"},
+		{query: "SELECT 'con', tc.table_name, tc.constraint_name, tc.constraint_type, COALESCE(kcu.ordinal_position, 0), COALESCE(kcu.column_name, ''), COALESCE(ccu.table_name, ''), COALESCE(ccu.column_name, ''), COALESCE(rc.update_rule, ''), COALESCE(rc.delete_rule, '') FROM information_schema.table_constraints tc LEFT JOIN information_schema.key_column_usage kcu ON tc.constraint_schema = kcu.constraint_schema AND tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name LEFT JOIN information_schema.constraint_column_usage ccu ON tc.constraint_schema = ccu.constraint_schema AND tc.constraint_name = ccu.constraint_name AND tc.constraint_type = 'FOREIGN KEY' LEFT JOIN information_schema.referential_constraints rc ON tc.constraint_schema = rc.constraint_schema AND rc.constraint_name = rc.constraint_name WHERE tc.table_schema = current_schema() AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')"},
 		{query: "SELECT 'chk', cls.relname, con.conname, pg_get_constraintdef(con.oid) FROM pg_constraint con JOIN pg_class cls ON cls.oid = con.conrelid JOIN pg_namespace ns ON ns.oid = cls.relnamespace WHERE ns.nspname = current_schema() AND con.contype = 'c'"},
 		{query: "SELECT 'idx', t.relname, ix.indisunique, ix.indisprimary, pg_get_indexdef(ix.indexrelid, k.ord::int, true) FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace ns ON ns.oid = t.relnamespace CROSS JOIN LATERAL generate_subscripts(ix.indkey, 1) AS k(ord) WHERE ns.nspname = current_schema() AND t.relkind = 'r'"},
 	}
