@@ -4,9 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
-
-	"golang.org/x/sys/unix"
 
 	spira "github.com/gosuda/spira/cmd/spira"
 )
@@ -77,7 +76,7 @@ func TestFreshPublishFallsBackWhenNoReplaceUnsupported(t *testing.T) {
 	calls := 0
 	err := spira.PublishFreshWithRename(stage, dst, func(string, string) error {
 		calls++
-		return unix.EINVAL
+		return syscall.EINVAL
 	})
 	if err != nil {
 		t.Fatalf("publish fresh project without no-replace support: %v", err)
@@ -91,5 +90,56 @@ func TestFreshPublishFallsBackWhenNoReplaceUnsupported(t *testing.T) {
 	}
 	if string(got) != "generated\n" {
 		t.Fatalf("published go.mod = %q", got)
+	}
+}
+
+func TestFreshPublishRestoresDefaultDirectoryPermissions(t *testing.T) {
+	root := t.TempDir()
+	refDir := filepath.Join(root, "reference")
+	if err := os.Mkdir(refDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refInfo, err := os.Stat(refDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPerm := refInfo.Mode().Perm()
+
+	stage, err := os.MkdirTemp(root, ".spira-stage-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "go.mod"), []byte("generated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	directDst := filepath.Join(root, "direct")
+	if err := spira.RenameNoClobber(stage, directDst); err != nil {
+		t.Fatalf("RenameNoClobber: %v", err)
+	}
+	directInfo, err := os.Stat(directDst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := directInfo.Mode().Perm(); got != wantPerm {
+		t.Fatalf("published stage directory perm = %04o, want %04o", got, wantPerm)
+	}
+
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshDst := filepath.Join(root, "fresh-app")
+	if err := spira.RunNew([]string{"-spira-dir", repoRoot, freshDst, "example.com/freshmode"}); err != nil {
+		t.Fatalf("RunNew: %v", err)
+	}
+	freshInfo, err := os.Stat(freshDst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := freshInfo.Mode().Perm(); got != wantPerm {
+		t.Fatalf("RunNew fresh directory perm = %04o, want %04o", got, wantPerm)
+	}
+	if _, probeErr := os.Stat(filepath.Join(freshDst, ".spira-mode-probe")); !os.IsNotExist(probeErr) {
+		t.Fatalf("mode probe directory remained in published project: %v", probeErr)
 	}
 }
