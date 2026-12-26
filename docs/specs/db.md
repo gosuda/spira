@@ -115,6 +115,9 @@ func ClassifyDriverError(d Dialect, cause error) error
 - `Open` MUST disable age and idle eviction for in-memory SQLite DSNs.
 - An in-memory SQLite pool MUST preserve its resolved open-connection limit.
 - An in-memory SQLite pool MUST raise a resolved idle-connection limit below one to one.
+- A private memory pool (an in-memory SQLite pool without `cache=shared`) MUST resolve to exactly one open connection.
+- `Open` MUST refuse a wider explicit open-connection limit for a private memory DSN with an error naming `cache=shared`.
+- Consumers of a private memory pool MUST finish reading a result set or reuse their transaction before starting another operation.
 - Larger resolved idle limits MUST remain effective up to a positive open-connection limit.
 - Only `file:` URI query parameters MUST affect SQLite memory classification.
 - SQLite URI fragments MUST NOT affect memory classification.
