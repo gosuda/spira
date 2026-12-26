@@ -893,8 +893,34 @@ func (c *unreadableWatchCase) run(sctx context.Context, cancel context.CancelFun
 	return nil
 }
 
+func requirePermissionEnforcement(t *testing.T, dir string) {
+	t.Helper()
+	probe := filepath.Join(dir, "perm-probe")
+	if err := os.Mkdir(probe, 0o300); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if err := os.Chmod(probe, 0o300); err != nil {
+		t.Fatal(err)
+		return
+	}
+	_, readErr := os.ReadDir(probe)
+	if err := os.Chmod(probe, 0o755); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if readErr == nil {
+		t.Skip("filesystem permissions do not restrict directory reads")
+	}
+}
+
 func TestWatchUnreadableSubtreeLogsWarningAndDetectsDeletionAfterRestore(t *testing.T) {
 	dir := t.TempDir()
+	requirePermissionEnforcement(t, dir)
 	fix := newStandins(dir)
 	warnPath := filepath.Join(dir, "warn.log")
 	if err := os.WriteFile(filepath.Join(dir, "shop.lgo"), []byte("package main\n"), 0o644); err != nil {
