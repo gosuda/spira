@@ -193,3 +193,4 @@ Thumbs.db
 frontend/dist/
 frontend/public/islands/
 example/shop/catalog/islands/ticker.wasm
+/shop

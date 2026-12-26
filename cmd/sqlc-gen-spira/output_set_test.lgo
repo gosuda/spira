@@ -1,5 +1,3 @@
-//go:build stabilization
-
 package main_test
 
 import (

@@ -1,5 +1,3 @@
-//go:build stabilization
-
 package cart_test
 
 import (
