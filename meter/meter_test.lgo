@@ -467,3 +467,13 @@ func TestRejectsLabelNameStartingWithTwoUnderscores(t *testing.T) {
 	}()
 	reg.Counter("c", "help", "__name__")
 }
+
+func TestOverflowMarkerLabelIsReserved(t *testing.T) {
+	reg := meter.NewRegistry()
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected panic for label name spira_overflow")
+		}
+	}()
+	reg.Counter("requests", "requests", "spira_overflow")
+}

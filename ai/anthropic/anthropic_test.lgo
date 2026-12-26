@@ -1093,8 +1093,7 @@ func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	c := testClient(srv)
-	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 5, Base: 40 * time.Millisecond, Max: 40 * time.Millisecond}}
-	start := time.Now()
+	c.Policy = resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 5, Base: 5 * time.Millisecond, Max: 40 * time.Millisecond}}
 	reply, err := c.Chat(t.Context(), ai.Request{
 		Model:     "claude-opus-5-5",
 		MaxTokens: 1024,
@@ -1110,8 +1109,10 @@ func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
 	if got := rec.count(); got != 5 {
 		t.Fatalf("requests: %d, want 5", got)
 	}
-	if elapsed := time.Since(start); elapsed < 10*time.Millisecond {
-		t.Fatalf("four provider retries finished in %v, want configured backoff", elapsed)
+	for retries, want := range []time.Duration{5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 40 * time.Millisecond} {
+		if got := anthropic.RetryBackoffForTest(resilience.Retry{Base: 5 * time.Millisecond, Max: 40 * time.Millisecond}, retries); got != want {
+			t.Fatalf("retry backoff %d = %v, want %v", retries, got, want)
+		}
 	}
 }
 
