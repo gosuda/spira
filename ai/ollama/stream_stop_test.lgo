@@ -1,0 +1,105 @@
+package ollama_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/ai"
+	"github.com/gosuda/spira/ai/ollama"
+)
+
+func streamRequest() ai.Request {
+	return ai.Request{Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}}}
+}
+
+func TestStreamStopsAfterADecodeError(t *testing.T) {
+	body := "{\"message\":{\"role\":\"assistant\",\"content\":\"before\"},\"done\":false}\n\n" +
+		"not json at all\n\n" +
+		"{\"message\":{\"role\":\"assistant\",\"content\":\"after\"},\"done\":true}\n\n"
+	srv := httptest.NewServer(serveBody(t, http.StatusOK, "application/x-ndjson", body))
+	t.Cleanup(srv.Close)
+
+	var faults, afterFault int
+	seen := false
+	for _, err := range testClient(srv).Stream(boundedContext(t), streamRequest()) {
+		if err != nil {
+			faults++
+			seen = true
+			continue
+		}
+		if seen {
+			afterFault++
+		}
+	}
+	if faults != 1 {
+		t.Fatalf("faults = %d, want exactly one", faults)
+	}
+	if afterFault != 0 {
+		t.Fatalf("chunks after the fault = %d, want none", afterFault)
+	}
+}
+
+func TestCollectReportsTheDecodeFault(t *testing.T) {
+	body := "not json at all\n\n" +
+		"{\"message\":{\"role\":\"assistant\",\"content\":\"after\"},\"done\":true}\n\n"
+	srv := httptest.NewServer(serveBody(t, http.StatusOK, "application/x-ndjson", body))
+	t.Cleanup(srv.Close)
+
+	_, err := ai.Collect(testClient(srv).Stream(boundedContext(t), streamRequest()))
+	if err == nil {
+		t.Fatalf("err = nil, want the stream cut fault")
+	}
+	if !errors.Is(err, ollama.ErrProviderStreamCut) {
+		t.Fatalf("err = %v, want the stream cut fault", err)
+	}
+}
+
+func TestStreamReturnsWithoutWaitingForAHeldOpenBody(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		if _, err := io.WriteString(w, "not json at all\n\n"); err != nil {
+			t.Errorf("write malformed record: %v", err)
+			return
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() {
+		close(release)
+		srv.Close()
+	})
+
+	ctx := boundedContext(t)
+
+	started := time.Now()
+	faults := 0
+	for _, err := range testClient(srv).Stream(ctx, streamRequest()) {
+		if err != nil {
+			faults++
+		}
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("stream waited %v on a held-open body", elapsed)
+	}
+	if faults != 1 {
+		t.Fatalf("faults = %d, want exactly one", faults)
+	}
+}
+
+func boundedContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
