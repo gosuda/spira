@@ -641,6 +641,55 @@ func TestResolverPanic(t *testing.T) {
 	}
 }
 
+
+func receiveStarted(started chan struct{}) bool {
+	select {
+	case <-started:
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+func TestCanceledSlotRenderReportsCancellation(t *testing.T) {
+	started := make(chan struct{}, 9)
+	release := make(chan struct{})
+	var slots view.Group
+	for range 9 {
+		slots.Nodes = append(slots.Nodes, &view.Later{
+			Fallback: view.T("loading"),
+			Resolve: func(ctx context.Context) (view.Node, error) {
+				select {
+				case started <- struct{}{}:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				<-release
+				return view.T("done"), nil
+			},
+		})
+	}
+	renderCtx, cancel := context.WithCancel(t.Context())
+	g, _ := rt.NewGroup(t.Context(), 1)
+	g.Go(func(ctx context.Context) error {
+		var out bytes.Buffer
+		return view.Render(renderCtx, &out, slots)
+	})
+	for range 8 {
+		if !receiveStarted(started) {
+			cancel()
+			t.Fatal("the first eight slot resolvers did not start")
+		}
+	}
+	cancel()
+	time.AfterFunc(100*time.Millisecond, func() {
+		close(release)
+	})
+	if err := g.Wait(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Render error = %v, want context cancellation while one slot is unstarted", err)
+	}
+}
+
 func TestSlotFlushOrder(t *testing.T) {
 	log := &eventLog{}
 	w := &recordingWriter{log: log}

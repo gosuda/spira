@@ -163,12 +163,22 @@ func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
 		if filled {
 			return nil
 		}
-		if err := RecodeToolValue(any(dst), v); err != nil {
-			var zero F
-			return fmt.Errorf("field %q: unsupported type %T: %w", at, zero, err)
-		}
-		return nil
+		return recodeToolFieldValue[F](dst, v, at)
 	}
+}
+
+func recodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
+	const switch F {
+	case ~[]string:
+		if err := rejectNullArrayItems(v); err != nil {
+			return fmt.Errorf("field %q: %w", at, err)
+		}
+	}
+	if err := RecodeToolValue(any(dst), v); err != nil {
+		var zero F
+		return fmt.Errorf("field %q: unsupported type %T: %w", at, zero, err)
+	}
+	return nil
 }
 
 func FillToolValue(dst any, v jsontext.Value) (bool, error) {

@@ -222,7 +222,11 @@ func resolveSlots(ctx context.Context, r *slotRun, w io.Writer) error {
 			}
 		}
 	}
-	return r.joined()
+	err := r.joined()
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return errors.Join(err, ctxErr)
+	}
+	return err
 }
 
 func (c *slotCoord) push(tasks []slotTask) {

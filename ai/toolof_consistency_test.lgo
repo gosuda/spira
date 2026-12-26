@@ -38,3 +38,21 @@ func TestToolOfByteSlicesAndNamedStringSlice(t *testing.T) {
 		t.Fatalf("got.Tags = %v, want [one two]", got.Tags)
 	}
 }
+
+func TestToolOfNamedStringSliceRejectsNullItems(t *testing.T) {
+	var got chunkToolIn
+	tool := ai.ToolOf("chunks", "decode chunks", func(_ context.Context, in chunkToolIn) (string, error) {
+		got = in
+		return "ok", nil
+	})
+	if _, err := tool.Call(context.Background(), `{"chunks":[],"tags":[null]}`); err == nil || !strings.Contains(err.Error(), "null in array item 0") {
+		t.Fatalf("null item error = %v, want null in array item 0", err)
+	}
+	res, err := tool.Call(context.Background(), `{"chunks":[],"tags":[""]}`)
+	if err != nil {
+		t.Fatalf("explicit empty string failed: %v", err)
+	}
+	if res != "ok" || len(got.Tags) != 1 || got.Tags[0] != "" {
+		t.Fatalf("explicit empty string result = %q tags %v, want one empty tag", res, got.Tags)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -426,14 +427,14 @@ func ReadBody(req *http.Request, max int64) ([]byte, error) {
 
 func BindJSONField(dst any, spec BindSpec, body []byte, errs *validate.Errors) {
 	if len(body) == 0 {
-		if BindAbsentOption(dst) {
+		if BindAbsentOption(dst) || bindAbsentJSONOption(dst) {
 			return
 		}
 		spec.Rejected.Add(spec.Field, "body", "empty body")
 		errs.Require(false, spec.Field, "body", $"web: bind {spec.Field} needs a JSON body")
 		return
 	}
-	if err := json.Unmarshal(body, dst, json.RejectUnknownMembers(true)); err != nil {
+	if err := unmarshalBindJSON(dst, body); err != nil {
 		if name, ok := unknownMember(err); ok {
 			spec.Rejected.Add(name, "unknown", err.Error())
 			errs.Require(false, name, "unknown", $"web: bind {name} is not a known field")
@@ -442,6 +443,43 @@ func BindJSONField(dst any, spec BindSpec, body []byte, errs *validate.Errors) {
 		spec.Rejected.Add(spec.Field, "body", err.Error())
 		errs.Require(false, spec.Field, "body", "web: bind body is not valid JSON for this request")
 	}
+}
+
+func bindAbsentJSONOption(dst any) bool {
+	_, ok := bindJSONOptionType(dst)
+	return ok
+}
+
+func bindJSONOptionType(dst any) (reflect.Type, bool) {
+	t := reflect.TypeOf(dst)
+	if t == nil || t.Kind() != reflect.Pointer {
+		return nil, false
+	}
+	elem := t.Elem()
+	if elem.PkgPath() != "logos/rt" || !strings.HasPrefix(elem.Name(), "Option[") {
+		return nil, false
+	}
+	return elem, true
+}
+
+func unmarshalBindJSON(dst any, body []byte) error {
+	elem, ok := bindJSONOptionType(dst)
+	if !ok {
+		return json.Unmarshal(body, dst, json.RejectUnknownMembers(true))
+	}
+	value, valueOK := elem.FieldByName("Value")
+	present, presentOK := elem.FieldByName("Present")
+	if !valueOK || !presentOK || present.Type.Kind() != reflect.Bool {
+		return json.Unmarshal(body, dst, json.RejectUnknownMembers(true))
+	}
+	payload := reflect.New(value.Type)
+	if err := json.Unmarshal(body, payload.Interface(), json.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	out := reflect.ValueOf(dst).Elem()
+	out.FieldByIndex(value.Index).Set(payload.Elem())
+	out.FieldByIndex(present.Index).SetBool(true)
+	return nil
 }
 
 func SetStringAny(dst any, raw string) error {
