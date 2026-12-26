@@ -67,61 +67,64 @@ export function loader(entry: string): () => Promise<{ default: unknown }> {
 }
 
 function isWasmHandle(value: unknown): value is WasmHandle {
-	if (typeof value !== "object" || value === null) {
-		return false;
-	}
-	if (!("go" in value) || !("instance" in value)) {
-		return false;
-	}
-	const go = (value as { go: unknown }).go;
 	return (
-		typeof go === "object" &&
-		go !== null &&
-		"run" in go &&
-		typeof (go as { run: unknown }).run === "function"
+		typeof value === "object" &&
+		value !== null &&
+		"go" in value &&
+		"instance" in value
 	);
 }
 
 let hostSeq = 0;
 
-function allocateHostId(target: HTMLElement): string {
-	if (target.id !== "") {
-		return target.id;
-	}
-	const doc = target.ownerDocument;
-	do {
-		hostSeq += 1;
-	} while (doc.getElementById(`spira-wasm-${hostSeq}`) !== null);
-	target.id = `spira-wasm-${hostSeq}`;
-	return target.id;
-}
+const mountGeneration = new WeakMap<HTMLElement, number>();
 
 export function mount(
 	target: HTMLElement,
 	component: unknown,
-	props: Record<string, unknown>,
-	rawProps?: string,
-	onError?: (error: unknown) => void,
+	_props: Record<string, unknown>,
+	raw: string,
 ): undefined {
 	if (!isWasmHandle(component)) {
 		throw new Error(
 			"spira-island: wasm island module is not a loaded instance",
 		);
 	}
-	const hostId = allocateHostId(target);
+	if (target.id === "") {
+		do {
+			hostSeq += 1;
+		} while (
+			target.ownerDocument?.getElementById(`spira-wasm-${hostSeq}`) != null
+		);
+		target.id = `spira-wasm-${hostSeq}`;
+	}
 	Reflect.set(globalThis, "__spiraIsland", {
-		hostId,
-		props: rawProps ?? JSON.stringify(props),
+		hostId: target.id,
+		props: raw === "" ? "{}" : raw,
 	});
-	for (const child of Array.from(target.childNodes)) {
+	const fallback = Array.from(target.childNodes);
+	for (const child of fallback) {
 		child.remove();
 	}
-	Promise.resolve(component.go.run(component.instance)).catch(
-		(error: unknown) => {
-			if (onError !== undefined) {
-				onError(error);
-			}
-		},
-	);
+	const generation = (mountGeneration.get(target) ?? 0) + 1;
+	mountGeneration.set(target, generation);
+	const started = component.go.run(component.instance);
+	void started.catch((error: unknown) => {
+		if (mountGeneration.get(target) !== generation || !target.isConnected) {
+			return;
+		}
+		for (const child of Array.from(target.childNodes)) {
+			child.remove();
+		}
+		for (const child of fallback) {
+			target.append(child);
+		}
+		console.error(
+			`spira-island: wasm island ${target.getAttribute("entry") || target.id} failed to run: ${String(error)}`,
+			error,
+		);
+	});
+	// The Go program runs until the page goes away and go.run() cannot be cancelled,
+	// so a running program has no per-island resource to release.
 	return undefined;
 }
