@@ -6,6 +6,7 @@ export function mount(
 	target: HTMLElement,
 	component: unknown,
 	props: Record<string, unknown>,
+	_raw: string,
 ): () => void {
 	const root = createRoot(target);
 	root.render(createElement(component as ComponentType<unknown>, props));
