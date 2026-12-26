@@ -1,16 +1,15 @@
-package bus_test
+package bus
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"testing"
 	"time"
-
-	"github.com/gosuda/spira/bus"
 )
 
 func BenchmarkSubscriberChurn(b *testing.B) {
-	topic := bus.NewTopic[int](1024)
+	topic := NewTopic[int](1024)
 	b.ReportAllocs()
 	for b.Loop() {
 		churnSubscribers(b, topic)
@@ -24,7 +23,7 @@ func BenchmarkSubscriberChurn(b *testing.B) {
 	b.ReportMetric(float64(live.HeapAlloc)-float64(released.HeapAlloc), "retained-B")
 }
 
-func churnSubscribers(b *testing.B, topic *bus.Topic[int]) {
+func churnSubscribers(b *testing.B, topic *Topic[int]) {
 	ctx, cancel := context.WithTimeout(b.Context(), 5*time.Second)
 	defer cancel()
 	var channels [256]<-chan int
@@ -57,5 +56,224 @@ func checkUnsubscribed(b *testing.B, ctx context.Context, ch <-chan int, i int) 
 		}
 	case <-ctx.Done():
 		b.Fatal(ctx.Err())
+	}
+}
+
+// BenchmarkSharedParentCancellation measures a mass unsubscribe under one
+// shared parent: each iteration subscribes n children of a single context,
+// cancels that context once so every subscription ends together, publishes
+// probeCount values while the removals are still draining (publish delay
+// during the storm), then waits for every channel to report closed
+// (cancellation completion). It then resubscribes under a second shared
+// context, publishes again for ordinary fanout cost, verifies the live
+// readers still receive every value, and cancels that context to reset the
+// topic. ns/cancel is storm wall time per child, ns/publish-storm is one
+// publish during the storm, ns/publish is one publish to a fully live
+// slice, subs-live and subs-slots are the live and total subscriber slots
+// the topic retains after each iteration (live must equal liveCount once
+// every cancelled slot has detached), and retained-B is the heap the topic
+// keeps per iteration after a full collection.
+func BenchmarkSharedParentCancellation(b *testing.B) {
+	for _, n := range []int{64, 256, 1024} {
+		b.Run(fmt.Sprintf("subs-%d", n), func(b *testing.B) {
+			runSharedParentCancellation(b, n)
+		})
+	}
+}
+
+func runSharedParentCancellation(b *testing.B, n int) {
+	topic := NewTopic[int](64)
+	const liveCount = 4
+	ctx, cancel := context.WithTimeout(b.Context(), 60*time.Second)
+	defer cancel()
+	liveCtx, stopLive := context.WithCancel(ctx)
+	defer stopLive()
+	live := make([]<-chan int, liveCount)
+	for i := range live {
+		live[i] = topic.Subscribe(liveCtx)
+	}
+
+	const probeCount = 8
+	var stormNanos, stormPublishNanos, fullNanos int64
+	var liveTotal, slotsTotal, iterations int64
+	for b.Loop() {
+		sn, spn, fn := churnOnce(b, topic, ctx, churnShape{live: live, n: n, probeCount: probeCount})
+		stormNanos += sn
+		stormPublishNanos += spn
+		fullNanos += fn
+		liveN, slots := subscriberStats(topic)
+		if liveN != liveCount {
+			b.Fatalf("after a storm the topic retains %d live subscribers, want %d", liveN, liveCount)
+		}
+		liveTotal += int64(liveN)
+		slotsTotal += int64(slots)
+		iterations++
+	}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	runtime.KeepAlive(topic)
+	runtime.GC()
+	runtime.ReadMemStats(&after)
+	runtime.KeepAlive(live)
+
+	b.ReportMetric(float64(stormNanos)/float64(iterations)/float64(n), "ns/cancel")
+	b.ReportMetric(float64(stormPublishNanos)/float64(iterations)/float64(probeCount), "ns/publish-storm")
+	b.ReportMetric(float64(fullNanos)/float64(iterations)/float64(probeCount), "ns/publish")
+	b.ReportMetric(float64(liveTotal)/float64(iterations), "subs-live")
+	b.ReportMetric(float64(slotsTotal)/float64(iterations), "subs-slots")
+	b.ReportMetric(float64(after.HeapAlloc)-float64(before.HeapAlloc), "retained-B")
+}
+
+// subscriberStats reports how many subscriber slots are live and how many
+// slots the topic's slice still holds, including detached ones awaiting
+// compaction.
+func subscriberStats[T any](t *Topic[T]) (live int, slots int) {
+	t.subs.WithLock(func(subs *[]*sub[T]) {
+		slots = len(*subs)
+		for _, s := range *subs {
+			if s.ch != nil {
+				live++
+			}
+		}
+	})
+	return live, slots
+}
+
+type churnShape struct {
+	live       []<-chan int
+	n          int
+	probeCount int
+}
+
+// churnOnce runs one storm iteration: subscribe n children of a fresh
+// shared context, cancel that context once, publish probeCount values
+// mid-storm, wait for every channel to close, resubscribe n children of a
+// second shared context, publish probeCount values to the fully live slice,
+// verify each live reader drained exactly the two probes' worth of values,
+// then cancel the second context and wait for its channels to close so the
+// next iteration starts clean. It returns the storm wall time, the
+// mid-storm publish time and the full-fanout publish time.
+func churnOnce(b *testing.B, topic *Topic[int], ctx context.Context, shape churnShape) (int64, int64, int64) {
+	stormNanos, stormPublishNanos := runStormRound(b, topic, ctx, shape)
+	fullNanos := runFullRound(b, topic, ctx, shape)
+	return stormNanos, stormPublishNanos, fullNanos
+}
+
+func runStormRound(b *testing.B, topic *Topic[int], ctx context.Context, shape churnShape) (int64, int64) {
+	stormCtx, stormCancel := context.WithCancel(ctx)
+	defer stormCancel()
+	channels := subscribeN(topic, stormCtx, shape.n)
+	stormStart := time.Now()
+	stormCancel()
+	stormPublishNanos := publishTimed(topic, shape.probeCount)
+	drainAllClosed(b, ctx, channels)
+	stormNanos := time.Since(stormStart).Nanoseconds()
+	return stormNanos, stormPublishNanos
+}
+
+func runFullRound(b *testing.B, topic *Topic[int], ctx context.Context, shape churnShape) int64 {
+	fullCtx, fullCancel := context.WithCancel(ctx)
+	defer fullCancel()
+	resubs := subscribeN(topic, fullCtx, shape.n)
+	fullNanos := publishTimed(topic, shape.probeCount)
+	verifyLiveDrained(b, shape)
+	fullCancel()
+	drainAllClosed(b, ctx, resubs)
+	return fullNanos
+}
+
+func subscribeN(topic *Topic[int], ctx context.Context, n int) []<-chan int {
+	channels := make([]<-chan int, n)
+	for i := range n {
+		channels[i] = topic.Subscribe(ctx)
+	}
+	return channels
+}
+
+func publishTimed(topic *Topic[int], probeCount int) int64 {
+	start := time.Now()
+	for range probeCount {
+		topic.Publish(7)
+	}
+	return time.Since(start).Nanoseconds()
+}
+
+func drainAllClosed(b *testing.B, ctx context.Context, channels []<-chan int) {
+	for i, ch := range channels {
+		drainClosed(b, ctx, ch, i)
+	}
+}
+
+func verifyLiveDrained(b *testing.B, shape churnShape) {
+	// Every publish above reached each live reader's buffer (64 > 2*probeCount),
+	// so draining must yield exactly the two probes' worth of values; a live
+	// reader that stopped receiving fails here.
+	for i, ch := range shape.live {
+		assertLiveCount(b, i, countLiveValues(b, ch, i), shape.probeCount)
+	}
+}
+
+func countLiveValues(b *testing.B, ch <-chan int, i int) int {
+	count := 0
+	for receiveLiveValue(b, ch, i) {
+		count++
+	}
+	return count
+}
+
+func receiveLiveValue(b *testing.B, ch <-chan int, i int) bool {
+	select {
+	case _, ok := <-ch:
+		if !ok {
+			b.Fatalf("live subscriber %d channel closed", i)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+func assertLiveCount(b *testing.B, i int, got int, probeCount int) {
+	if got != 2*probeCount {
+		b.Fatalf("live subscriber %d received %d values, want %d", i, got, 2*probeCount)
+	}
+}
+
+// drainClosed waits until a cancelled subscriber's channel reports closed,
+// failing the benchmark if the parent context ends first. After the channel
+// reports closed, it does a non-blocking receive and fails if a value
+// arrives, proving a cancelled subscriber receives nothing more.
+func drainClosed(b *testing.B, ctx context.Context, ch <-chan int, i int) {
+	waitChannelClosed(b, ctx, ch, i)
+	assertNothingAfterClose(b, ch, i)
+}
+
+func waitChannelClosed(b *testing.B, ctx context.Context, ch <-chan int, i int) {
+	for !awaitClosedStep(b, ctx, ch, i) {
+	}
+}
+
+func awaitClosedStep(b *testing.B, ctx context.Context, ch <-chan int, i int) bool {
+	select {
+	case _, ok := <-ch:
+		if !ok {
+			return true
+		}
+		return false
+	case <-ctx.Done():
+		b.Fatalf("subscriber %d channel did not close: %v", i, ctx.Err())
+	}
+	return false
+}
+
+func assertNothingAfterClose(b *testing.B, ch <-chan int, i int) {
+	select {
+	case v, ok := <-ch:
+		if ok {
+			b.Fatalf("subscriber %d received %d after channel closed, want no further values", i, v)
+		}
+	default:
 	}
 }

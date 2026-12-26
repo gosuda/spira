@@ -7,10 +7,28 @@ import (
 	"logos/sync"
 )
 
+// compactMinDetached and compactDetachedRatio bound how many detached
+// subscriber slots may pile up before the slice is compacted, so one
+// unsubscribe costs O(1) amortised instead of rewriting the whole slice.
+const (
+	compactMinDetached   = 8
+	compactDetachedRatio = 2
+)
+
+// sub is one subscriber slot. ch is nil while the slot is detached: the
+// subscriber cancelled but the slot still occupies its publish-order
+// position until the next compaction. Slots live behind pointers so a
+// subscriber's AfterFunc can detach its own slot without scanning.
+type sub[T any] struct {
+	ch chan T
+}
+
 type Topic[T any] struct {
-	buffer  int
-	subs    sync.Locked[[]chan T]
-	dropped atomic.Uint64
+	buffer   int
+	subs     sync.Locked[[]*sub[T]]
+	scratch  []*sub[T]
+	detached int
+	dropped  atomic.Uint64
 }
 
 func NewTopic[T any](buffer int) *Topic[T] {
@@ -21,9 +39,11 @@ func NewTopic[T any](buffer int) *Topic[T] {
 }
 
 func (t *Topic[T]) Publish(v T) {
-	t.subs.WithLock(func(subs *[]chan T) {
-		for _, ch := range *subs {
-			t.offer(ch, v)
+	t.subs.WithLock(func(subs *[]*sub[T]) {
+		for _, s := range *subs {
+			if s.ch != nil {
+				t.offer(s.ch, v)
+			}
 		}
 	})
 }
@@ -38,31 +58,51 @@ func (t *Topic[T]) offer(ch chan T, v T) {
 
 func (t *Topic[T]) Subscribe(ctx context.Context) <-chan T {
 	ch := make(chan T, t.buffer)
-	t.add(ch)
+	slot := t.add(ch)
 	context.AfterFunc(ctx, func() {
-		t.remove(ch)
+		t.remove(slot)
 		close(ch)
 	})
 	return ch
 }
 
-func (t *Topic[T]) add(ch chan T) {
-	t.subs.WithLock(func(subs *[]chan T) {
-		*subs = append(*subs, ch)
+func (t *Topic[T]) add(ch chan T) *sub[T] {
+	s := &sub[T]{ch: ch}
+	t.subs.WithLock(func(subs *[]*sub[T]) {
+		*subs = append(*subs, s)
+	})
+	return s
+}
+
+func (t *Topic[T]) remove(s *sub[T]) {
+	t.subs.WithLock(func(subs *[]*sub[T]) {
+		if s.ch == nil {
+			return
+		}
+		s.ch = nil
+		t.detached++
+		if t.detached >= compactMinDetached && t.detached*compactDetachedRatio >= len(*subs) {
+			t.compactLocked(subs)
+		}
 	})
 }
 
-func (t *Topic[T]) remove(ch chan T) {
-	t.subs.WithLock(func(subs *[]chan T) {
-		kept := (*subs)[:0]
-		for _, c := range *subs {
-			if c != ch {
-				kept = append(kept, c)
-			}
+// compactLocked drops detached slots in place, preserving the publish
+// order of live subscribers. It runs only when detached slots are at
+// least half the slice and at least compactMinDetached, so each
+// compaction is paid for by the removals that filled the slice.
+func (t *Topic[T]) compactLocked(subs *[]*sub[T]) {
+	live := t.scratch[:0]
+	for _, s := range *subs {
+		if s.ch != nil {
+			live = append(live, s)
 		}
-		clear((*subs)[len(kept):])
-		*subs = kept
-	})
+	}
+	copy((*subs)[:len(live)], live)
+	clear((*subs)[len(live):])
+	*subs = (*subs)[:len(live)]
+	t.scratch = live[:cap(live)]
+	t.detached = 0
 }
 
 func (t *Topic[T]) Dropped() uint64 {
