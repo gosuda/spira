@@ -1,0 +1,134 @@
+package migrate_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/migrate"
+)
+
+func TestRollbackChecksAllAppliedBeforeDown(t *testing.T) {
+	steps := []migrate.Step{
+		{Name: "a", Up: "CREATE TABLE a (id INTEGER)", Down: "DROP TABLE a"},
+		{Name: "b", Up: "CREATE TABLE b (id INTEGER)", Down: "DROP TABLE b"},
+		{Name: "c", Up: "CREATE TABLE c (id INTEGER)", Down: "DROP TABLE c"},
+	}
+	for _, count := range []int{1, 2} {
+		t.Run(strconv.Itoa(count), func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		pool := openPool(t)
+		if err := migrate.Apply(ctx, pool, steps); err != nil {
+			cancel()
+			t.Fatal(err)
+			return
+		}
+		if _, err := db.Exec(ctx, pool, "INSERT INTO c VALUES (42)"); err != nil {
+			cancel()
+			t.Fatal(err)
+			return
+		}
+		before := sqliteSchemaSnapshot(t, pool)
+		incomplete := []migrate.Step{steps[0], steps[2]}
+		if err := migrate.Rollback(ctx, pool, incomplete, count); !errors.Is(err, migrate.ErrOrderMismatch) {
+			t.Errorf("Rollback(%d) = %v, want migrate.ErrOrderMismatch", count, err)
+		}
+		if after := sqliteSchemaSnapshot(t, pool); !slices.Equal(before, after) {
+			t.Errorf("schema changed on refused Rollback(%d)", count)
+		}
+		if got := storedNames(t, pool); !slices.Equal(got, []string{"a", "b", "c"}) {
+			t.Errorf("applied after refused Rollback(%d) = %v, want a b c", count, got)
+		}
+		id, err := db.One[int64](ctx, pool, "SELECT id FROM c")
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+			return
+		}
+		if (id ?? -1) != 42 {
+			t.Fatalf("row in c after refused Rollback(%d) = %v, want 42", count, id)
+			return
+		}
+		})
+	}
+}
+
+func TestApplyAndRollbackRejectDuplicateStepNames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := openPool(t)
+	step := migrate.Step{Name: "dup", Up: "CREATE TABLE dup_table (id INTEGER)", Down: "DROP TABLE dup_table"}
+	if err := migrate.Apply(ctx, pool, []migrate.Step{step, step}); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("Apply with duplicate names = %v, want migrate.ErrOrderMismatch", err)
+		return
+	}
+	if got := tableNames(t, pool); len(got) != 0 {
+		t.Fatalf("tables after refused duplicate Apply = %v, want none", got)
+		return
+	}
+	steps := []migrate.Step{
+		{Name: "a", Up: "CREATE TABLE a (id INTEGER)", Down: "DROP TABLE a"},
+		{Name: "b", Up: "CREATE TABLE b (id INTEGER)", Down: "DROP TABLE b"},
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatal(err)
+		return
+	}
+	before := sqliteSchemaSnapshot(t, pool)
+	dup := []migrate.Step{steps[0], steps[1], steps[1]}
+	if err := migrate.Rollback(ctx, pool, dup, 1); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("Rollback with duplicate names = %v, want migrate.ErrOrderMismatch", err)
+		return
+	}
+	if after := sqliteSchemaSnapshot(t, pool); !slices.Equal(before, after) {
+		t.Fatalf("schema changed on refused duplicate Rollback")
+	}
+	if got := storedNames(t, pool); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("applied after refused duplicate Rollback = %v, want a b", got)
+	}
+}
+
+func TestFilenameOrderSurvivesNonDefaultCollation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := openPool(t)
+	if _, err := db.Exec(ctx, pool, "CREATE TABLE spira_migrations (name text collate nocase primary key, applied_at text not null)"); err != nil {
+		t.Fatal(err)
+		return
+	}
+	steps := []migrate.Step{
+		{Name: "A-b", Up: "CREATE TABLE coll_first (id INTEGER)", Down: "DROP TABLE coll_first"},
+		{Name: "a", Up: "CREATE TABLE coll_second (id INTEGER)", Down: "DROP TABLE coll_second"},
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatalf("reapply same steps under nocase collation: %v", err)
+		return
+	}
+	before := sqliteSchemaSnapshot(t, pool)
+	reordered := []migrate.Step{steps[1], steps[0]}
+	if err := migrate.Apply(ctx, pool, reordered); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("reordered Apply under nocase collation = %v, want migrate.ErrOrderMismatch", err)
+		return
+	}
+	if after := sqliteSchemaSnapshot(t, pool); !slices.Equal(before, after) {
+		t.Fatalf("schema changed on refused reordered Apply")
+	}
+	if err := migrate.Rollback(ctx, pool, steps, 1); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if got := storedNames(t, pool); !slices.Equal(got, []string{"A-b"}) {
+		t.Fatalf("applied after rollback = %v, want A-b", got)
+	}
+	if got := tableNames(t, pool); !slices.Equal(got, []string{"coll_first", "spira_migrations"}) {
+		t.Fatalf("tables after rollback = %v, want coll_first spira_migrations", got)
+	}
+}

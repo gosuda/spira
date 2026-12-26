@@ -113,6 +113,36 @@ func deleteApplied(d db.Dialect) string {
 func appliedNamesQuery() string {
 	return $"SELECT name FROM {migrationsTable} ORDER BY name"
 }
+func compareUpFilenames(a, b string) int {
+	lenA := len(a) + len(".up.sql")
+	lenB := len(b) + len(".up.sql")
+	n := lenA
+	if lenB < n {
+		n = lenB
+	}
+	for i := 0; i < n; i++ {
+		ca, cb := upFilenameByte(a, i), upFilenameByte(b, i)
+		if ca != cb {
+			if ca < cb {
+				return -1
+			}
+			return 1
+		}
+	}
+	if lenA < lenB {
+		return -1
+	}
+	if lenA > lenB {
+		return 1
+	}
+	return 0
+}
+func upFilenameByte(name string, i int) byte {
+	if i < len(name) {
+		return name[i]
+	}
+	return ".up.sql"[i-len(name)]
+}
 
 func appliedNames(ctx context.Context, q db.Querier) ([]string, error) {
 	rows, err := q.QueryContext(ctx, appliedNamesQuery())
@@ -134,6 +164,7 @@ func appliedNames(ctx context.Context, q db.Querier) ([]string, error) {
 	if err := rows.Err(); err != nil {
 		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: applied steps: %w", err))
 	}
+	slices.SortFunc(names, func(a, b string) int { return compareUpFilenames(a, b) })
 	return names, nil
 }
 
@@ -156,6 +187,17 @@ func prefixError(applied []string, steps const []Step) error {
 	return nil
 }
 
+func duplicateStepError(steps const []Step) error {
+	seen := map[string]bool{}
+	for _, s := range steps {
+		if _, ok := seen[s.Name]; ok {
+			return ErrOrderMismatch.Wrap(fmt.Errorf("migrate: duplicate step %q in the given steps", s.Name))
+		}
+		seen[s.Name] = true
+	}
+	return nil
+}
+
 // Apply runs the steps after the applied prefix. It coordinates only the
 // callers that share p: open one Pool per database, never two pools that
 // migrate the same database.
@@ -169,6 +211,9 @@ func Apply(ctx context.Context, p *db.Pool, steps const []Step) error {
 }
 
 func applyLocked(ctx context.Context, p *db.Pool, steps const []Step) error {
+	if err := duplicateStepError(steps); err != nil {
+		return err
+	}
 	if err := ensureTable(ctx, p); err != nil {
 		return err
 	}
@@ -247,6 +292,9 @@ func rollbackLocked(ctx context.Context, p *db.Pool, steps const []Step, count i
 	if count == 0 {
 		return nil
 	}
+	if err := duplicateStepError(steps); err != nil {
+		return err
+	}
 	if err := ensureTable(ctx, p); err != nil {
 		return err
 	}
@@ -257,25 +305,16 @@ func rollbackLocked(ctx context.Context, p *db.Pool, steps const []Step, count i
 	if count < 0 || count > len(applied) {
 		return ErrOrderMismatch.Wrap(fmt.Errorf("migrate: cannot roll back %d of %d applied steps", count, len(applied)))
 	}
+	if err := prefixError(applied, steps); err != nil {
+		return err
+	}
 	for i := len(applied) - 1; i >= len(applied)-count; i-- {
-		s, ok := findStep(steps, applied[i])
-		if !ok {
-			return ErrOrderMismatch.Wrap(fmt.Errorf("migrate: applied step %q is not in the given steps", applied[i]))
-		}
+		s := steps[i]
 		if err := rollbackStep(ctx, p, s); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func findStep(steps const []Step, name string) (Step, bool) {
-	for _, s := range steps {
-		if s.Name == name {
-			return s, true
-		}
-	}
-	return Step{}, false
 }
 
 func rollbackStep(ctx context.Context, p *db.Pool, s Step) error {
