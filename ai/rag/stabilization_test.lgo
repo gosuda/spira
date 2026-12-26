@@ -1,0 +1,47 @@
+package rag_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"sync/atomic"
+	"testing"
+
+	"github.com/gosuda/spira/ai/rag"
+)
+
+type countingEmbedder struct {
+	calls atomic.Int64
+}
+
+func (e *countingEmbedder) Embed(_ context.Context, texts const []string) ([][]float32, error) {
+	e.calls.Add(1)
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		out[i] = []float32{1, 0}
+	}
+	return out, nil
+}
+
+func TestMemorySearchRejectsNonFiniteThresholdsBeforeEmbedding(t *testing.T) {
+	emb := &countingEmbedder{}
+	store := &rag.Memory{Embed: emb}
+	for _, th := range []float64{math.NaN(), math.Inf(1), math.Inf(-1), -0.01, 1.01} {
+		_, err := store.Search(t.Context(), rag.Search{Query: "hello", TopK: 1, Threshold: th})
+		if !errors.Is(err, rag.ErrInvalidRequest) {
+			t.Fatalf("threshold %v: got %v, want ErrInvalidRequest", th, err)
+		}
+	}
+	if emb.calls.Load() != 0 {
+		t.Fatalf("embedder called %d times for invalid thresholds, want 0", emb.calls.Load())
+	}
+	for _, th := range []float64{0, 1} {
+		docs, err := store.Search(t.Context(), rag.Search{Query: "hello", TopK: 0, Threshold: th})
+		if err != nil {
+			t.Fatalf("threshold %v: unexpected error %v", th, err)
+		}
+		if len(docs) != 0 {
+			t.Fatalf("threshold %v, TopK 0: got %d docs, want 0", th, len(docs))
+		}
+	}
+}

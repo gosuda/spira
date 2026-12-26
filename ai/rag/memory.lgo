@@ -197,11 +197,8 @@ func (m *Memory) Search(ctx context.Context, q Search) ([]Document, error) {
 	if m.Embed == nil {
 		return nil, ErrInvalidRequest.Wrap(errors.New("ai/rag: memory needs an embedder"))
 	}
-	if q.TopK < 0 {
-		return nil, ErrInvalidRequest.Wrap(fmt.Errorf("ai/rag: topK must not be negative, got %d", q.TopK))
-	}
-	if q.Threshold < 0 || q.Threshold > 1 {
-		return nil, ErrInvalidRequest.Wrap(fmt.Errorf("ai/rag: similarity threshold must be in [0, 1], got %v", q.Threshold))
+	if err := checkSearch(q); err != nil {
+		return nil, ErrInvalidRequest.Wrap(err)
 	}
 	vectors, err := m.Embed.Embed(ctx, []string{q.Query})
 	if err != nil {

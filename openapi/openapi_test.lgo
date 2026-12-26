@@ -43,6 +43,35 @@ type dropUserIn struct {
 	Session string? `cookie:"session"`
 }
 
+type namedPhrase string
+
+type namedCount int
+
+type namedRatio float64
+
+type namedFlag bool
+
+type namedWireDoc struct {
+	Phrase namedPhrase `json:"phrase"`
+	Count namedCount `json:"count"`
+	Ratio namedRatio `json:"ratio"`
+	Flag namedFlag `json:"flag"`
+	When time.Time `json:"when"`
+	Secret string `json:"-"`
+}
+
+type namedWireIn struct {
+	Doc namedWireDoc `body:"json" json:"-"`
+}
+
+type namedRootIn struct {
+	Phrase namedPhrase `body:"json"`
+}
+
+type wireProbeIn struct{}
+
+type hostProbeIn struct{}
+
 func getUser(ctx *web.Context, in getUserIn) (web.Reply, error) {
 	return web.Empty{}, nil
 }
@@ -53,6 +82,18 @@ func createUser(ctx *web.Context, in createUserIn) (web.Reply, error) {
 
 func dropUser(ctx *web.Context, in dropUserIn) (web.Reply, error) {
 	return web.Empty{}, nil
+}
+
+func replyWireProbe(ctx *web.Context, in wireProbeIn) (web.Reply, error) {
+	return web.Empty{}, nil
+}
+
+func replyHostItems(ctx *web.Context, in hostProbeIn) (web.Reply, error) {
+	return web.Data{Value: "host"}, nil
+}
+
+func replyPlainItems(ctx *web.Context, in hostProbeIn) (web.Reply, error) {
+	return web.Data{Value: "plain"}, nil
 }
 
 func fixtureRouter() *web.Router {
@@ -591,5 +632,241 @@ func TestDocEndpointExclusionIgnoresSummaryText(t *testing.T) {
 	item := doc.Paths["/manual"] ?? openapi.PathItem{}
 	if item.Get == nil {
 		t.Fatal("document drops the route that reused the mount summary")
+	}
+}
+
+func TestRouteBindsNamedFieldsByWireName(t *testing.T) {
+	r := web.NewRouter()
+	web.Route[namedWireIn](r, "POST", "/named", func(ctx *web.Context, in namedWireIn) (web.Reply, error) {
+		year := in.Doc.When.Year()
+		return web.Data{Value: $"{in.Doc.Phrase}:{in.Doc.Count}:{in.Doc.Ratio}:{in.Doc.Flag}:{year}"}, nil
+	})
+	openapi.Mount(r, fixtureInfo())
+	requireNamedWireBinds(t, r)
+	requireNamedWireSchema(t, r)
+	requireNamedRouteField(t, r)
+}
+
+func requireNamedWireBinds(t *testing.T, r *web.Router) {
+	t.Helper()
+	rec := postJSON(t, r, "/named", `{"phrase":"go","count":3,"ratio":1.5,"flag":true,"when":"2026-01-02T03:04:05Z"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("named POST status %d want 200, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "go:3:1.5:true:2026") {
+		t.Fatalf("named POST body %q want go:3:1.5:true:2026", rec.Body.String())
+	}
+}
+
+func requireNamedWireSchema(t *testing.T, r *web.Router) {
+	t.Helper()
+	body := postRequestBody(t, r, "/named")
+	if !body.Required {
+		t.Fatalf("named POST body must be required")
+	}
+	media, ok := body.Content["application/json"]
+	if !ok {
+		t.Fatalf("named POST body needs application/json")
+		return
+	}
+	cases := []struct {
+		name        string
+		wantType    string
+		wantFormat  string
+		checkFormat bool
+	}{
+		{"phrase", "string", "", false},
+		{"count", "integer", "", false},
+		{"ratio", "number", "", false},
+		{"flag", "boolean", "", false},
+		{"when", "string", "date-time", true},
+	}
+	for _, tc := range cases {
+		prop, ok := media.Schema.Properties[tc.name]
+		if !ok || prop.Type != tc.wantType || (tc.checkFormat && prop.Format != tc.wantFormat) {
+			t.Fatalf("named POST body schema property %s = %s/%s, want %s/%s", tc.name, prop.Type, prop.Format, tc.wantType, tc.wantFormat)
+		}
+	}
+	for _, hidden := range []string{"Secret", "Phrase"} {
+		if _, ok := media.Schema.Properties[hidden]; ok {
+			t.Fatalf("named POST body schema must not contain %s", hidden)
+		}
+	}
+}
+
+func requireNamedRouteField(t *testing.T, r *web.Router) {
+	t.Helper()
+	found := false
+	for _, route := range r.Routes() {
+		if route.Pattern != "/named" {
+			continue
+		}
+		obj, ok := route.In.(schema.Object)
+		if !ok {
+			t.Fatalf("route In is %T, want schema.Object", route.In)
+			return
+		}
+		if hasDocBodyField(obj) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("route In lacks the Doc body field")
+	}
+}
+
+func hasDocBodyField(obj schema.Object) bool {
+	for _, fld := range obj.Fields {
+		if fld.Name == "Doc" && fld.Wire == "Doc" && fld.Source == "body" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNamedPrimitiveRootsAgreeWithNestedFields(t *testing.T) {
+	r := namedPrimitiveRouter()
+	requireNamedRootPhraseBinds(t, r)
+	requireNamedPrimitiveRoots(t, r)
+}
+
+func namedPrimitiveRouter() *web.Router {
+	r := web.NewRouter()
+	web.Route[namedRootIn](r, "POST", "/root-phrase", func(ctx *web.Context, in namedRootIn) (web.Reply, error) {
+		return web.Data{Value: string(in.Phrase)}, nil
+	})
+	web.Route[wireProbeIn](r, "GET", "/root/string", replyWireProbe)
+	r.Describe("GET", "/root/string", web.Doc{Returns: []web.Response{{Status: 200, Body: schema.Of[namedPhrase]()}}})
+	web.Route[wireProbeIn](r, "GET", "/root/count", replyWireProbe)
+	r.Describe("GET", "/root/count", web.Doc{Returns: []web.Response{{Status: 200, Body: schema.Of[namedCount]()}}})
+	web.Route[wireProbeIn](r, "GET", "/root/ratio", replyWireProbe)
+	r.Describe("GET", "/root/ratio", web.Doc{Returns: []web.Response{{Status: 200, Body: schema.Of[namedRatio]()}}})
+	web.Route[wireProbeIn](r, "GET", "/root/flag", replyWireProbe)
+	r.Describe("GET", "/root/flag", web.Doc{Returns: []web.Response{{Status: 200, Body: schema.Of[namedFlag]()}}})
+	web.Route[wireProbeIn](r, "GET", "/root/when", replyWireProbe)
+	r.Describe("GET", "/root/when", web.Doc{Returns: []web.Response{{Status: 200, Body: schema.Of[time.Time]()}}})
+	openapi.Mount(r, fixtureInfo())
+	return r
+}
+
+func requireNamedRootPhraseBinds(t *testing.T, r *web.Router) {
+	t.Helper()
+	rec := postJSON(t, r, "/root-phrase", `"go"`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("root phrase POST status %d want 200, body %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "go") {
+		t.Fatalf("root phrase POST body %q want go", rec.Body.String())
+	}
+	rec = postJSON(t, r, "/root-phrase", "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty root phrase POST status %d want 400, body %s", rec.Code, rec.Body.String())
+	}
+	body := postRequestBody(t, r, "/root-phrase")
+	if !body.Required {
+		t.Fatalf("root phrase POST body must be required")
+	}
+	media, ok := body.Content["application/json"]
+	if !ok {
+		t.Fatalf("root phrase POST body needs application/json")
+		return
+	}
+	if media.Schema.Type != "string" {
+		t.Fatalf("root phrase POST body schema type %q want string", media.Schema.Type)
+	}
+}
+
+func requireNamedPrimitiveRoots(t *testing.T, r *web.Router) {
+	t.Helper()
+	doc := openapi.Document(r, fixtureInfo())
+	cases := []struct {
+		path       string
+		wantType   string
+		wantFormat string
+	}{
+		{"/root/string", "string", ""},
+		{"/root/count", "integer", ""},
+		{"/root/ratio", "number", ""},
+		{"/root/flag", "boolean", ""},
+		{"/root/when", "string", "date-time"},
+	}
+	for _, tc := range cases {
+		item := doc.Paths[tc.path] ?? openapi.PathItem{}
+		op := item.Get ?? &openapi.Operation{}
+		resp, ok := op.Responses["200"]
+		if !ok {
+			t.Fatalf("%s needs a 200 response", tc.path)
+			continue
+		}
+		respMedia, ok := resp.Content["application/json"]
+		if !ok {
+			t.Fatalf("%s needs application/json", tc.path)
+			continue
+		}
+		if respMedia.Schema.Type != tc.wantType || respMedia.Schema.Format != tc.wantFormat {
+			t.Fatalf("%s schema = %s/%s, want %s/%s", tc.path, respMedia.Schema.Type, respMedia.Schema.Format, tc.wantType, tc.wantFormat)
+		}
+	}
+}
+
+func TestDocumentKeepsFirstHostOperationOnTie(t *testing.T) {
+	for i := range 2 {
+		r := web.NewRouter()
+		want := ""
+		if i == 0 {
+			web.Route[hostProbeIn](r, "GET", "a.example/items", replyHostItems)
+			r.Describe("GET", "a.example/items", web.Doc{Summary: "a summary"})
+			web.Route[hostProbeIn](r, "GET", "b.example/items", replyPlainItems)
+			r.Describe("GET", "b.example/items", web.Doc{Summary: "b summary"})
+			want = "a summary"
+		} else {
+			web.Route[hostProbeIn](r, "GET", "b.example/items", replyPlainItems)
+			r.Describe("GET", "b.example/items", web.Doc{Summary: "b summary"})
+			web.Route[hostProbeIn](r, "GET", "a.example/items", replyHostItems)
+			r.Describe("GET", "a.example/items", web.Doc{Summary: "a summary"})
+			want = "b summary"
+		}
+		doc := openapi.Document(r, fixtureInfo())
+		item := doc.Paths["/items"] ?? openapi.PathItem{}
+		op := item.Get ?? &openapi.Operation{}
+		if op.Summary != want {
+			t.Fatalf("order %d summary %q want %q", i, op.Summary, want)
+		}
+	}
+}
+
+func TestHostRouteBeatsHostlessRouteInEitherOrder(t *testing.T) {
+	for i := range 2 {
+		r := web.NewRouter()
+		if i == 0 {
+			web.Route[hostProbeIn](r, "GET", "/items", replyPlainItems)
+			r.Describe("GET", "/items", web.Doc{Summary: "plain summary"})
+			web.Route[hostProbeIn](r, "GET", "a.example/items", replyHostItems)
+			r.Describe("GET", "a.example/items", web.Doc{Summary: "host summary"})
+		} else {
+			web.Route[hostProbeIn](r, "GET", "a.example/items", replyHostItems)
+			r.Describe("GET", "a.example/items", web.Doc{Summary: "host summary"})
+			web.Route[hostProbeIn](r, "GET", "/items", replyPlainItems)
+			r.Describe("GET", "/items", web.Doc{Summary: "plain summary"})
+		}
+		serve := func(target string) *httptest.ResponseRecorder {
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+			return rec
+		}
+		rec := serve("http://a.example/items")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "host") {
+			t.Fatalf("order %d host status %d body %q want 200 host", i, rec.Code, rec.Body.String())
+		}
+		rec = serve("http://other.example/items")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "plain") {
+			t.Fatalf("order %d other status %d body %q want 200 plain", i, rec.Code, rec.Body.String())
+		}
+		doc := openapi.Document(r, fixtureInfo())
+		item := doc.Paths["/items"] ?? openapi.PathItem{}
+		op := item.Get ?? &openapi.Operation{}
+		if op.Summary != "host summary" {
+			t.Fatalf("order %d summary %q want host summary", i, op.Summary)
+		}
 	}
 }

@@ -128,3 +128,9 @@ func Mount(r *web.Router, info Info)
 
 - The package ships no page that shows the document. The caller reads `GET /openapi.json`.
 - `form` fields are not documented. They carry urlencoded bodies and this step covers JSON only.
+
+## Stabilization contracts (#69, #92)
+
+- Duplicate normalized JSON property names within one object panic during OpenAPI schema emission.
+- On tied route specificity in `displaces`, the first registered route wins (`return false`).
+- `web.RouteSchema` preserves bound `body:"json"` fields even when tagged `json:"-"`, and optional empty JSON request bodies (`0` bytes / `io.EOF`) bind as absent (`None`).

@@ -83,7 +83,7 @@ func checkCorpusLine(t *testing.T, line corpusLine, emitted map[string]bool, fie
 	case "sse-field":
 		fields[line.Request.Field] = true
 		checkCorpusField(t, line, emitted)
-	case "slot-id", "island-when", "island-props":
+	case "slot-id", "island-when", "island-props", "slot-nested-install":
 	default:
 		t.Fatalf("%s: unknown corpus kind %q", line.Name, line.Request.Kind)
 	}

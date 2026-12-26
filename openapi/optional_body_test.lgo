@@ -1,0 +1,302 @@
+package openapi_test
+
+import (
+	"encoding/json/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"logos/rt"
+
+	"github.com/gosuda/spira/openapi"
+	"github.com/gosuda/spira/web"
+)
+
+type OptionalRecordDoc struct {
+	Term string `json:"term"`
+}
+
+type OptionalRecordRouteIn struct {
+	Body rt.Option[OptionalRecordDoc] `body:"json"`
+}
+
+type OptionalStringBodyIn struct {
+	Body string? `body:"json"`
+}
+
+type RequiredStringBodyIn struct {
+	Body string `body:"json"`
+}
+
+type OptionShapedRecordDoc struct {
+	Value   string `json:"Value"`
+	Present bool   `json:"Present"`
+}
+
+type OptionShapedRecordIn struct {
+	Doc OptionShapedRecordDoc `body:"json"`
+}
+
+func replyOptionalStringBody(ctx *web.Context, in OptionalStringBodyIn) (web.Reply, error) {
+	if in.Body != nil {
+		body := in.Body ?? ""
+		return web.Data{Value: "present:" + body}, nil
+	}
+	return web.Data{Value: "absent"}, nil
+}
+
+func replyRequiredStringBody(ctx *web.Context, in RequiredStringBodyIn) (web.Reply, error) {
+	return web.Data{Value: "present:" + in.Body}, nil
+}
+
+func replyOptionShapedRecord(ctx *web.Context, in OptionShapedRecordIn) (web.Reply, error) {
+	return web.Data{Value: in.Doc.Value}, nil
+}
+
+func postJSON(t *testing.T, r *web.Router, path string, payload string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := newPostJSONRequest(path, payload)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func newPostJSONRequest(path string, payload string) *http.Request {
+	if payload == "" {
+		return httptest.NewRequest(http.MethodPost, path, nil)
+	}
+	return httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+}
+
+func postRequestBody(t *testing.T, r *web.Router, path string) openapi.RequestBody {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("openapi status %d, want 200", rec.Code)
+		return openapi.RequestBody{}
+	}
+	var doc openapi.Doc
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode openapi: %v", err)
+		return openapi.RequestBody{}
+	}
+	item, ok := doc.Paths[path]
+	if !ok {
+		t.Fatalf("missing %s path in OpenAPI document", path)
+		return openapi.RequestBody{}
+	}
+	op := item.Post
+	if op == nil {
+		t.Fatalf("missing POST operation for %s path in OpenAPI document", path)
+		return openapi.RequestBody{}
+	}
+	reqBody := op.RequestBody
+	if reqBody == nil {
+		t.Fatalf("missing requestBody for %s path in OpenAPI document", path)
+		return openapi.RequestBody{}
+	}
+	return *reqBody
+}
+
+func TestOptionalRecordRequestBody(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/search", func(ctx *web.Context, in OptionalRecordRouteIn) (web.Reply, error) {
+		if !in.Body.Present {
+			return web.Data{Value: "absent"}, nil
+		}
+		return web.Data{Value: "present:" + in.Body.Value.Term}, nil
+	})
+	openapi.Mount(r, fixtureInfo())
+	requireOptionalRecordRouteBinds(t, r)
+	requireOptionalRecordOpenAPIBody(t, r)
+}
+
+func requireOptionalRecordRouteBinds(t *testing.T, r *web.Router) {
+	t.Helper()
+	absent := httptest.NewRequest(http.MethodPost, "/search", nil)
+	absent.Header.Set("Content-Type", "application/json")
+	recAbsent := httptest.NewRecorder()
+	r.ServeHTTP(recAbsent, absent)
+	if recAbsent.Code != http.StatusOK || !strings.Contains(recAbsent.Body.String(), "absent") {
+		t.Fatalf("omitted optional record status %d body %q, want 200 absent", recAbsent.Code, recAbsent.Body.String())
+		return
+	}
+	present := httptest.NewRequest(http.MethodPost, "/search", strings.NewReader(`{"term":"go"}`))
+	present.Header.Set("Content-Type", "application/json")
+	recPresent := httptest.NewRecorder()
+	r.ServeHTTP(recPresent, present)
+	if recPresent.Code != http.StatusOK || !strings.Contains(recPresent.Body.String(), "present:go") {
+		t.Fatalf("present optional record status %d body %q, want 200 present:go", recPresent.Code, recPresent.Body.String())
+	}
+}
+
+func requireOptionalRecordOpenAPIBody(t *testing.T, r *web.Router) {
+	t.Helper()
+	reqBody := postRequestBody(t, r, "/search")
+	if reqBody.Required {
+		t.Fatal("optional record requestBody marked required = true, want false")
+		return
+	}
+	media, ok := reqBody.Content["application/json"]
+	if !ok {
+		t.Fatal("missing application/json requestBody content")
+		return
+	}
+	if _, hasTerm := media.Schema.Properties["term"]; !hasTerm {
+		t.Fatalf("requestBody schema properties = %+v, want unwrapped term property", media.Schema.Properties)
+		return
+	}
+	if _, hasValue := media.Schema.Properties["Value"]; hasValue {
+		t.Fatalf("requestBody schema leaked rt.Option wrapper properties: %+v", media.Schema.Properties)
+	}
+}
+
+func TestOptionalStringBodyAbsenceRule(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/phrase", replyOptionalStringBody)
+	web.Route(r, "POST", "/required-phrase", replyRequiredStringBody)
+	openapi.Mount(r, fixtureInfo())
+
+	recAbsent := postJSON(t, r, "/phrase", "")
+	if recAbsent.Code != http.StatusOK || !strings.Contains(recAbsent.Body.String(), "absent") {
+		t.Fatalf("absent optional string status %d body %q, want 200 absent", recAbsent.Code, recAbsent.Body.String())
+	}
+	recPresent := postJSON(t, r, "/phrase", `"hello"`)
+	if recPresent.Code != http.StatusOK || !strings.Contains(recPresent.Body.String(), "present:hello") {
+		t.Fatalf("present optional string status %d body %q, want 200 present:hello", recPresent.Code, recPresent.Body.String())
+	}
+	recNull := postJSON(t, r, "/phrase", `null`)
+	if recNull.Code != http.StatusOK || !strings.Contains(recNull.Body.String(), "absent") {
+		t.Fatalf("null optional string status %d body %q, want 200 absent", recNull.Code, recNull.Body.String())
+	}
+	recMalformed := postJSON(t, r, "/phrase", `"unterminated`)
+	if recMalformed.Code != http.StatusBadRequest {
+		t.Fatalf("malformed optional string status %d body %q, want 400", recMalformed.Code, recMalformed.Body.String())
+	}
+	recRequiredAbsent := postJSON(t, r, "/required-phrase", "")
+	if recRequiredAbsent.Code != http.StatusBadRequest {
+		t.Fatalf("absent required string status %d body %q, want 400", recRequiredAbsent.Code, recRequiredAbsent.Body.String())
+	}
+	recRequiredPresent := postJSON(t, r, "/required-phrase", `"hello"`)
+	if recRequiredPresent.Code != http.StatusOK || !strings.Contains(recRequiredPresent.Body.String(), "present:hello") {
+		t.Fatalf("present required string status %d body %q, want 200 present:hello", recRequiredPresent.Code, recRequiredPresent.Body.String())
+	}
+
+	phraseBody := postRequestBody(t, r, "/phrase")
+	if phraseBody.Required {
+		t.Fatal("optional string requestBody marked required = true, want false")
+		return
+	}
+	phraseMedia, ok := phraseBody.Content["application/json"]
+	if !ok {
+		t.Fatal("missing application/json requestBody content for /phrase")
+		return
+	}
+	if phraseMedia.Schema.Type != "string" {
+		t.Fatalf("/phrase requestBody schema type = %q, want string", phraseMedia.Schema.Type)
+	}
+
+	requiredBody := postRequestBody(t, r, "/required-phrase")
+	if !requiredBody.Required {
+		t.Fatal("required string requestBody marked required = false, want true")
+		return
+	}
+	requiredMedia, ok := requiredBody.Content["application/json"]
+	if !ok {
+		t.Fatal("missing application/json requestBody content for /required-phrase")
+		return
+	}
+	if requiredMedia.Schema.Type != "string" {
+		t.Fatalf("/required-phrase requestBody schema type = %q, want string", requiredMedia.Schema.Type)
+	}
+}
+
+func TestOptionalStringBodyOversizeStillRejected(t *testing.T) {
+	r := web.NewRouter()
+	r.MaxBody = 8
+	web.Route(r, "POST", "/phrase", replyOptionalStringBody)
+	openapi.Mount(r, fixtureInfo())
+
+	recAbsent := postJSON(t, r, "/phrase", "")
+	if recAbsent.Code != http.StatusOK || !strings.Contains(recAbsent.Body.String(), "absent") {
+		t.Fatalf("absent optional string with MaxBody=8 status %d body %q, want 200 absent", recAbsent.Code, recAbsent.Body.String())
+	}
+	recPresent := postJSON(t, r, "/phrase", `"hi"`)
+	if recPresent.Code != http.StatusOK || !strings.Contains(recPresent.Body.String(), "present:hi") {
+		t.Fatalf("present optional string with MaxBody=8 status %d body %q, want 200 present:hi", recPresent.Code, recPresent.Body.String())
+	}
+	recOversize := postJSON(t, r, "/phrase", `"this is too long"`)
+	if recOversize.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversize optional string status %d body %q, want 413", recOversize.Code, recOversize.Body.String())
+	}
+}
+
+func TestOptionShapedRecordStaysRequired(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/option-shaped", replyOptionShapedRecord)
+	openapi.Mount(r, fixtureInfo())
+	requireOptionShapedRecordBinds(t, r)
+	requireOptionShapedRecordOpenAPIBody(t, r)
+}
+
+func requireOptionShapedRecordBinds(t *testing.T, r *web.Router) {
+	t.Helper()
+	recAbsent := postJSON(t, r, "/option-shaped", "")
+	if recAbsent.Code != http.StatusBadRequest {
+		t.Fatalf("absent option-shaped record status %d body %q, want 400", recAbsent.Code, recAbsent.Body.String())
+	}
+	recMalformed := postJSON(t, r, "/option-shaped", `{"Value":}`)
+	if recMalformed.Code != http.StatusBadRequest {
+		t.Fatalf("malformed option-shaped record status %d body %q, want 400", recMalformed.Code, recMalformed.Body.String())
+	}
+	recPresent := postJSON(t, r, "/option-shaped", `{"Value":"ready","Present":false}`)
+	if recPresent.Code != http.StatusOK || !strings.Contains(recPresent.Body.String(), "ready") {
+		t.Fatalf("present option-shaped record status %d body %q, want 200 ready", recPresent.Code, recPresent.Body.String())
+	}
+}
+
+func requireOptionShapedRecordOpenAPIBody(t *testing.T, r *web.Router) {
+	t.Helper()
+	reqBody := postRequestBody(t, r, "/option-shaped")
+	if !reqBody.Required {
+		t.Fatal("option-shaped record requestBody marked required = false, want true")
+		return
+	}
+	media, ok := reqBody.Content["application/json"]
+	if !ok {
+		t.Fatal("missing application/json requestBody content for /option-shaped")
+		return
+	}
+	if media.Schema.Type != "object" {
+		t.Fatalf("option-shaped requestBody schema type = %q, want object", media.Schema.Type)
+	}
+	requireSchemaPropertyType(t, media.Schema.Properties, "Value", "string")
+	requireSchemaPropertyType(t, media.Schema.Properties, "Present", "boolean")
+	requireSchemaRequiredContains(t, media.Schema.Required, "Value")
+	requireSchemaRequiredContains(t, media.Schema.Required, "Present")
+}
+
+func requireSchemaPropertyType(t *testing.T, props map[string]openapi.Schema, name string, wantType string) {
+	t.Helper()
+	prop, ok := props[name]
+	if !ok {
+		t.Fatalf("requestBody schema properties = %+v, want %s property", props, name)
+		return
+	}
+	if prop.Type != wantType {
+		t.Fatalf("%s property type = %q, want %s", name, prop.Type, wantType)
+	}
+}
+
+func requireSchemaRequiredContains(t *testing.T, required []string, want string) {
+	t.Helper()
+	for _, name := range required {
+		if name == want {
+			return
+		}
+	}
+	t.Fatalf("requestBody schema required = %+v, want contains %s", required, want)
+}

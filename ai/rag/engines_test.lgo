@@ -4,7 +4,9 @@ package rag_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -257,4 +259,159 @@ func TestEnginePgvectorRefusesDimensionMismatch(t *testing.T) {
 	if _, err := store.Search(ctx, rag.Search{Query: "two"}); err == nil || !strings.Contains(err.Error(), "the store holds 3") {
 		t.Errorf("Search error = %v, want the dimensions of the store", err)
 	}
+}
+
+func pgRemoveAtomicFault(t *testing.T, ctx context.Context, pool *db.Pool) {
+	t.Helper()
+	for _, query := range []string{
+		"DROP TRIGGER IF EXISTS pg_atomic_fault_trg ON pg_atomic",
+		"DROP FUNCTION IF EXISTS pg_atomic_fault()",
+	} {
+		if _, err := pool.ExecContext(ctx, query); err != nil {
+			t.Fatalf("remove the atomic fault: %v", err)
+			return
+		}
+	}
+}
+
+func pgInstallAtomicFault(t *testing.T, ctx context.Context, pool *db.Pool) {
+	t.Helper()
+	pgRemoveAtomicFault(t, ctx, pool)
+	queries := []string{
+		"CREATE OR REPLACE FUNCTION pg_atomic_fault() RETURNS trigger AS $$ BEGIN IF TG_OP = 'DELETE' THEN IF OLD.id = 'pg-fault' THEN RAISE EXCEPTION 'pg atomic fault'; END IF; RETURN OLD; END IF; IF NEW.id = 'pg-fault' THEN RAISE EXCEPTION 'pg atomic fault'; END IF; RETURN NEW; END; $$ LANGUAGE plpgsql",
+		"CREATE TRIGGER pg_atomic_fault_trg BEFORE INSERT OR UPDATE OR DELETE ON pg_atomic FOR EACH ROW EXECUTE FUNCTION pg_atomic_fault()",
+	}
+	for _, query := range queries {
+		if _, err := pool.ExecContext(ctx, query); err != nil {
+			t.Fatalf("install the atomic fault: %v", err)
+			return
+		}
+	}
+}
+
+func pgSearchAll(t *testing.T, ctx context.Context, store *rag.Pgvector) []rag.Document {
+	t.Helper()
+	docs, err := store.Search(ctx, rag.Search{Query: "q", TopK: 10})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+		return nil
+	}
+	return docs
+}
+
+func pgFindDoc(t *testing.T, docs []rag.Document, id string) rag.Document {
+	t.Helper()
+	for _, d := range docs {
+		if d.ID == id {
+			return d
+		}
+	}
+	t.Fatalf("no document %s in %v", id, ids(docs))
+	return rag.Document{}
+}
+
+func pgCheckDoc(t *testing.T, doc, want rag.Document, score float64) {
+	t.Helper()
+	if doc.Text != want.Text {
+		t.Errorf("document %s text = %q, want %q", doc.ID, doc.Text, want.Text)
+	}
+	if !maps.Equal(doc.Metadata, want.Metadata) {
+		t.Errorf("document %s metadata = %v, want %v", doc.ID, doc.Metadata, want.Metadata)
+	}
+	if got := doc.Score ?? -1; got != score {
+		t.Errorf("document %s score = %v, want %v", doc.ID, got, score)
+	}
+}
+
+func pgAtomicFailedAdd(t *testing.T, ctx context.Context, pool *db.Pool, store *rag.Pgvector) {
+	t.Helper()
+	batch := []rag.Document{
+		{ID: "a1", Text: "bravo", Metadata: map[string]rag.Value{"s": txt("new")}},
+		{ID: "pg-fault", Text: "echo"},
+	}
+	pgInstallAtomicFault(t, ctx, pool)
+	if err := store.Add(ctx, batch); !errors.Is(err, rag.ErrStoreFailed) {
+		t.Fatalf("Add of a batch failing on its second row = %v, want rag.store_failed", err)
+		return
+	}
+	docs := pgSearchAll(t, ctx, store)
+	if got, want := ids(docs), []string{"a1", "a2"}; !slices.Equal(got, want) {
+		t.Fatalf("after the failed Add: %v, want %v", got, want)
+		return
+	}
+	pgCheckDoc(t, pgFindDoc(t, docs, "a1"), rag.Document{Text: "alpha", Metadata: map[string]rag.Value{"s": txt("old"), "n": num(1)}}, 1)
+	pgRemoveAtomicFault(t, ctx, pool)
+	if err := store.Add(ctx, batch); err != nil {
+		t.Fatalf("retry of the batch: %v", err)
+		return
+	}
+	docs = pgSearchAll(t, ctx, store)
+	if got, want := ids(docs), []string{"pg-fault", "a1", "a2"}; !slices.Equal(got, want) {
+		t.Fatalf("after the retried Add: %v, want %v", got, want)
+		return
+	}
+	pgCheckDoc(t, pgFindDoc(t, docs, "a1"), rag.Document{Text: "bravo", Metadata: map[string]rag.Value{"s": txt("new")}}, 0)
+}
+
+func pgAtomicFailedDelete(t *testing.T, ctx context.Context, pool *db.Pool, store *rag.Pgvector) {
+	t.Helper()
+	pgInstallAtomicFault(t, ctx, pool)
+	if err := store.Delete(ctx, []string{"a1", "pg-fault"}); !errors.Is(err, rag.ErrStoreFailed) {
+		t.Fatalf("Delete of a batch failing on its second row = %v, want rag.store_failed", err)
+		return
+	}
+	docs := pgSearchAll(t, ctx, store)
+	if got, want := ids(docs), []string{"pg-fault", "a1", "a2"}; !slices.Equal(got, want) {
+		t.Fatalf("after the failed Delete: %v, want %v", got, want)
+		return
+	}
+	pgCheckDoc(t, pgFindDoc(t, docs, "a1"), rag.Document{Text: "bravo", Metadata: map[string]rag.Value{"s": txt("new")}}, 0)
+	pgRemoveAtomicFault(t, ctx, pool)
+	if err := store.Delete(ctx, []string{"a1", "pg-fault"}); err != nil {
+		t.Fatalf("retry of the Delete: %v", err)
+		return
+	}
+	docs = pgSearchAll(t, ctx, store)
+	if got, want := ids(docs), []string{"a2"}; !slices.Equal(got, want) {
+		t.Fatalf("after the retried Delete: %v, want %v", got, want)
+		return
+	}
+}
+
+func TestEnginePgvectorFailedBatchRollsBackAddAndDelete(t *testing.T) {
+	pool := pgPool(t, pgDSN(t))
+	ctx, cancel := context.WithTimeout(context.Background(), pgTimeout)
+	defer cancel()
+	store := pgNew(t, ctx, pgConfig{pool: pool, table: "pg_atomic", vectors: pgVectors()})
+	t.Cleanup(func() {
+		stopCtx, stop := context.WithTimeout(context.Background(), pgTimeout)
+		defer stop()
+		pgRemoveAtomicFault(t, stopCtx, pool)
+	})
+	pgRemoveAtomicFault(t, ctx, pool)
+	if err := store.Delete(ctx, []string{"a1", "a2", "pg-fault"}); err != nil {
+		t.Fatalf("clear of a prior run: %v", err)
+		return
+	}
+	seed := []rag.Document{
+		{ID: "a1", Text: "alpha", Metadata: map[string]rag.Value{"s": txt("old"), "n": num(1)}},
+		{ID: "a2", Text: "bravo", Metadata: map[string]rag.Value{"s": txt("keep")}},
+	}
+	if err := store.Add(ctx, seed); err != nil {
+		t.Fatalf("seed Add: %v", err)
+		return
+	}
+	for _, th := range []float64{0, 1} {
+		none, err := store.Search(ctx, rag.Search{Query: "q", TopK: 0, Threshold: th})
+		if err != nil {
+			t.Fatalf("threshold %v with TopK 0: %v", th, err)
+			return
+		}
+		if len(none) != 0 {
+			t.Fatalf("threshold %v with TopK 0 gave %v, want no document", th, ids(none))
+			return
+		}
+	}
+	pgAtomicFailedAdd(t, ctx, pool, store)
+	pgAtomicFailedDelete(t, ctx, pool, store)
 }

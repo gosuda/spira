@@ -135,6 +135,8 @@ e2e:
     cp "{{logos_root}}/lib/wasm/wasm_exec.js" frontend/public/islands/wasm_exec.js
     pnpm --dir frontend run build --outDir "$SPIRA_E2E_DIR/frontend/dist"
     logos build -o "$SPIRA_E2E_DIR/shop" ./example/shop
+    logos build -o "$SPIRA_E2E_DIR/slot-parser" ./view/testdata/slot-parser/main.lgo
+    "$SPIRA_E2E_DIR/slot-parser" "$SPIRA_E2E_DIR/slot-fixtures"
     pnpm --dir frontend exec playwright install --only-shell chromium
     pnpm --dir frontend exec playwright test
 

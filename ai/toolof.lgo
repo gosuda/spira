@@ -30,23 +30,9 @@ func ToolFromSchema[In any](name string, description string, call func(ctx conte
 			Schema:      ToolSchemaText(s),
 			Typed:       true,
 			Call: func(ctx context.Context, arguments string) (string, error) {
-				trimmed := strings.TrimSpace(arguments)
-				if trimmed == "" {
-					var empty In
-					return call(ctx, empty)
-				}
-				if !strings.HasPrefix(trimmed, "{") {
-					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: want an object", name))
-				}
-				arguments = string(CanonicalIntegralNumbers(jsontext.Value(arguments)))
-				var raw map[string]jsontext.Value
-				if err := json.Unmarshal([]byte(arguments), &raw, jsontext.AllowDuplicateNames(true)); err != nil {
-					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: want an object: %w", name, err))
-				}
-				var in In
-				fields := ToolFieldContext{Raw: raw, Path: ""}
-				if err := DecodeToolFields[In](&in, fields); err != nil {
-					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+				in, err := DecodeToolInput[In](name, arguments)
+				if err != nil {
+					return "", err
 				}
 				return call(ctx, in)
 			},
@@ -58,26 +44,68 @@ func ToolFromSchema[In any](name string, description string, call func(ctx conte
 			Schema:      ToolSchemaText(s),
 			Typed:       true,
 			Call: func(ctx context.Context, arguments string) (string, error) {
-				if strings.TrimSpace(arguments) == "" {
-					var empty In
-					return call(ctx, empty)
-				}
-				arguments = string(CanonicalIntegralNumbers(jsontext.Value(arguments)))
-				var in In
-				filled, fillErr := FillToolValue(any(&in), jsontext.Value(arguments))
-				if fillErr != nil {
-					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, fillErr))
-				}
-				if filled {
-					return call(ctx, in)
-				}
-				if err := json.Unmarshal([]byte(arguments), any(&in)); err != nil {
-					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+				in, err := DecodeToolInput[In](name, arguments)
+				if err != nil {
+					return "", err
 				}
 				return call(ctx, in)
 			},
 		}
 	}
+}
+
+func DecodeToolInput[In any](name string, arguments string) (In, error) {
+	var zero In
+	trimmed := strings.TrimSpace(arguments)
+	if trimmed == "" {
+		return zero, nil
+	}
+	canon := CanonicalIntegralNumbers(jsontext.Value(strings.Trim(arguments, " \t\r\n")))
+	var in In
+	filled, fillErr := FillToolLeaf(any(&in), canon)
+	if fillErr != nil {
+		return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, fillErr))
+	}
+	if filled {
+		return in, nil
+	}
+	const if comptime.IsStruct[In]() {
+		return DecodeToolStructRoot[In](name, trimmed, canon)
+	} else {
+		if err := RejectRootNullItems[In](canon); err != nil {
+			return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+		}
+		if err := json.Unmarshal([]byte(canon), any(&in)); err != nil {
+			return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+		}
+		return in, nil
+	}
+}
+
+func DecodeToolStructRoot[In any](name string, trimmed string, canon jsontext.Value) (In, error) {
+	var zero In
+	if !strings.HasPrefix(trimmed, "{") {
+		return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: want an object", name))
+	}
+	var raw map[string]jsontext.Value
+	if err := json.Unmarshal([]byte(canon), &raw, jsontext.AllowDuplicateNames(true)); err != nil {
+		return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: want an object: %w", name, err))
+	}
+	var in In
+	const if comptime.IsStruct[In]() {
+		if err := DecodeToolFields[In](&in, ToolFieldContext{Raw: raw, Path: ""}); err != nil {
+			return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+		}
+	}
+	return in, nil
+}
+
+func RejectRootNullItems[In any](v jsontext.Value) error {
+	const switch In {
+	case ~[]string:
+		return RejectNullArrayItems(v)
+	}
+	return nil
 }
 
 type ToolFieldContext struct {
@@ -140,8 +168,9 @@ func DecodeToolField[F any](dst *(F), tag string, name string, ctx ToolFieldCont
 		return DecodeToolFieldValue[F](dst, v, at)
 	}
 }
+
 func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
-	filled, fillErr := FillToolValue(any(dst), v)
+	filled, fillErr := FillToolLeaf(any(dst), v)
 	if fillErr != nil {
 		return fmt.Errorf("field %q: %w", at, fillErr)
 	}
@@ -153,22 +182,39 @@ func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
 		if err := json.Unmarshal([]byte(v), &inner, jsontext.AllowDuplicateNames(true)); err != nil {
 			return fmt.Errorf("field %q: want an object", at)
 		}
-		innerCtx := ToolFieldContext{Raw: inner, Path: at}
-		return DecodeToolFields[F](dst, innerCtx)
+		return DecodeToolFields[F](dst, ToolFieldContext{Raw: inner, Path: at})
 	} else {
-		filled, fillErr := FillToolOption(any(dst), v)
-		if fillErr != nil {
-			return fmt.Errorf("field %q: %w", at, fillErr)
-		}
-		if filled {
-			return nil
-		}
-		if err := RecodeToolValue(any(dst), v); err != nil {
-			var zero F
-			return fmt.Errorf("field %q: unsupported type %T: %w", at, zero, err)
-		}
-		return nil
+		return RecodeToolFieldValue[F](dst, v, at)
 	}
+}
+
+func FillToolLeaf(dst any, v jsontext.Value) (bool, error) {
+	filled, err := FillToolValue(dst, v)
+	if err != nil {
+		return true, err
+	}
+	if filled {
+		return true, nil
+	}
+	filled, err = FillToolOption(dst, v)
+	if err != nil {
+		return true, err
+	}
+	return filled, nil
+}
+
+func RecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
+	const switch F {
+	case ~[]string:
+		if err := RejectNullArrayItems(v); err != nil {
+			return fmt.Errorf("field %q: %w", at, err)
+		}
+	}
+	if err := RecodeToolValue(any(dst), v); err != nil {
+		var zero F
+		return fmt.Errorf("field %q: unsupported type %T: %w", at, zero, err)
+	}
+	return nil
 }
 
 func FillToolValue(dst any, v jsontext.Value) (bool, error) {
@@ -501,7 +547,7 @@ func stripLeadingZeros(digits string) string {
 
 func toolFillSlice(dst any, v jsontext.Value) (bool, error) {
 	if toolRequiredSlice(dst) {
-		if err := rejectNullArrayItems(v); err != nil {
+		if err := RejectNullArrayItems(v); err != nil {
 			return true, err
 		}
 	}
@@ -527,7 +573,7 @@ func toolRequiredSlice(dst any) bool {
 	return false
 }
 
-func rejectNullArrayItems(v jsontext.Value) error {
+func RejectNullArrayItems(v jsontext.Value) error {
 	var items []jsontext.Value
 	if err := json.Unmarshal([]byte(v), &items); err != nil {
 		return nil
@@ -574,6 +620,13 @@ func toolFillSliceB(dst any, v jsontext.Value) (bool, error) {
 		return true, RecodeToolValue(p, v)
 	case *[]float64:
 		return true, RecodeToolValue(p, v)
+	case *[][]byte:
+		out, err := toolByteStringList(v)
+		if err != nil {
+			return true, err
+		}
+		*p = out
+		return true, nil
 	case *[]time.Time:
 		return true, RecodeToolValue(p, v)
 	case *[]time.Duration:
@@ -586,6 +639,23 @@ func toolFillSliceB(dst any, v jsontext.Value) (bool, error) {
 	}
 	return false, nil
 }
+
+func toolByteStringList(v jsontext.Value) ([][]byte, error) {
+	var arr []jsontext.Value
+	if err := json.Unmarshal([]byte(v), &arr); err != nil {
+		return nil, fmt.Errorf("want an array")
+	}
+	out := make([][]byte, 0, len(arr))
+	for _, item := range arr {
+		s, err := toolJSONString(item)
+		if err != nil {
+			return nil, fmt.Errorf("want a string")
+		}
+		out = append(out, []byte(s))
+	}
+	return out, nil
+}
+
 func toolDurationList(v jsontext.Value) ([]time.Duration, error) {
 	var arr []jsontext.Value
 	if err := json.Unmarshal([]byte(v), &arr); err != nil {
@@ -620,7 +690,7 @@ func toolWrapOptionSlice[E any](dst *rt.Option[[]E], v jsontext.Value) (bool, er
 		*dst = rt.Option[[]E]{}
 		return true, nil
 	}
-	if err := rejectNullArrayItems(v); err != nil {
+	if err := RejectNullArrayItems(v); err != nil {
 		return true, err
 	}
 	var e []E
@@ -842,7 +912,8 @@ func toolDuration(v jsontext.Value) (time.Duration, error) {
 }
 
 func toolValueNull(v jsontext.Value) bool {
-	return len(v) == 0 || string(v) == "null"
+	s := strings.Trim(string(v), " \t\r\n")
+	return len(s) == 0 || s == "null"
 }
 
 func toolJSONString(v jsontext.Value) (string, error) {

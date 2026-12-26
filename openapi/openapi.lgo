@@ -124,7 +124,7 @@ func displaces(later string, kept string) bool {
 	if laterExact != keptExact {
 		return laterExact
 	}
-	return true
+	return false
 }
 
 func setSlot(item *PathItem, method string, op Operation) bool {

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/spira/ai"
@@ -1063,6 +1064,157 @@ func TestRedirectOnTheSameOriginKeepsTheKey(t *testing.T) {
 	if rec.key(1) != "test-key" {
 		t.Fatalf("redirected request lost the key: %q", rec.key(1))
 	}
+}
+
+const heldBackoffCeiling = time.Duration(1 << 60)
+
+type invalidRetry struct {
+	rec       *recorder
+	failUntil int
+	okType    string
+	okBody    string
+}
+
+func (s *invalidRetry) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("server read: %v", err)
+		}
+		n, ok := s.rec.admit(r, string(raw))
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if n <= s.failUntil {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "invalid")
+			w.WriteHeader(http.StatusInternalServerError)
+			if _, err := io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"try later"}}`); err != nil {
+				t.Errorf("server write: %v", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", s.okType)
+		if _, err := io.WriteString(w, s.okBody); err != nil {
+			t.Errorf("server write: %v", err)
+		}
+	})
+}
+
+func assertCancelledWhilePaused(t *testing.T, run func(*anthropic.Client, context.Context) error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		plan := &invalidRetry{rec: rec, failUntil: 2}
+		srv := httptest.NewTestServer(t, plan.handler(t))
+		client := srv.Client()
+		c := &anthropic.Client{
+			BaseURL: srv.URL,
+			Key:     "test-key",
+			HTTP:    client,
+			Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 2, Base: heldBackoffCeiling, Max: heldBackoffCeiling}},
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		result := make(chan error, 1)
+		start := time.Now()
+		if err := func() error {
+			go group (t.Context()) {
+				go {
+					result <- run(c, ctx)
+				}
+				synctest.Wait()
+				if got := rec.count(); got != 1 {
+					t.Errorf("requests before advancing the retry clock = %d, want 1", got)
+				}
+				select {
+				case err := <-result:
+					return errors.Join(errors.New("call returned before cancellation of the retry wait"), err)
+				default:
+				}
+				cancel()
+			}
+			return nil
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled retry err = %v, want context.Canceled", err)
+			}
+		default:
+			t.Fatal("retry did not stop on cancellation")
+		}
+		if elapsed := time.Since(start); elapsed != 0 || rec.count() != 1 {
+			t.Fatalf("cancellation took %v and sent %d requests, want no clock advance and one request", elapsed, rec.count())
+		}
+		if !strings.Contains(rec.body(0), "claude-opus-5-5") {
+			t.Fatalf("request body: %s", rec.body(0))
+		}
+	})
+}
+
+func assertInvalidRetryRecovers(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
+	t.Helper()
+	rec := &recorder{}
+	plan := &invalidRetry{rec: rec, failUntil: 2, okType: okType, okBody: okBody}
+	srv := httptest.NewServer(plan.handler(t))
+	t.Cleanup(srv.Close)
+	c := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 4 * time.Millisecond}},
+	}
+	if err := run(c, t.Context()); err != nil {
+		t.Fatalf("recovery after invalid Retry-After: %v", err)
+	}
+	if got := rec.count(); got != 3 {
+		t.Fatalf("requests after recovery = %d, want 3", got)
+	}
+	if rec.body(1) != rec.body(0) || rec.body(2) != rec.body(0) {
+		t.Fatalf("retry bodies differ:\n%s\n%s\n%s", rec.body(0), rec.body(1), rec.body(2))
+	}
+	if !strings.Contains(rec.body(2), "claude-opus-5-5") {
+		t.Fatalf("request body: %s", rec.body(2))
+	}
+}
+
+func assertRetryBackoffHoldsAttempt(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
+	t.Helper()
+	assertCancelledWhilePaused(t, run)
+	assertInvalidRetryRecovers(t, okType, okBody, run)
+}
+
+func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
+	chatOK := fixture(t, "message-response.json")
+	req := ai.Request{Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []ai.Message{userTurn("hi")}}
+	t.Run("Chat", func(t *testing.T) {
+		assertRetryBackoffHoldsAttempt(t, "application/json", chatOK, func(c *anthropic.Client, ctx context.Context) error {
+			reply, err := c.Chat(ctx, req)
+			if err != nil {
+				return err
+			}
+			if reply.ID != "msg_013Zva2CMHLNnXjNJJKqJ2EF" {
+				return fmt.Errorf("reply id = %q", reply.ID)
+			}
+			return nil
+		})
+	})
+	t.Run("Stream", func(t *testing.T) {
+		assertRetryBackoffHoldsAttempt(t, "text/event-stream", bareToolStream, func(c *anthropic.Client, ctx context.Context) error {
+			reply, err := ai.Collect(c.Stream(ctx, req))
+			if err != nil {
+				return err
+			}
+			if reply.ID != "msg_bare" {
+				return fmt.Errorf("stream reply id = %q", reply.ID)
+			}
+			return nil
+		})
+	})
 }
 
 func TestRetryAfterHoldsTheNextAttempt(t *testing.T) {

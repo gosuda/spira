@@ -189,33 +189,121 @@ func Render(ctx context.Context, w io.Writer, n Node) error {
 	return resolveSlots(ctx, run, w)
 }
 
-func resolveSlots(ctx context.Context, r *slotRun, w io.Writer) error {
-	lw := newLockedWriter(w)
-	for {
-		tasks := r.drain()
-		if len(tasks) == 0 {
-			return r.joined()
-		}
-		r.runTasks(ctx, lw, tasks)?
-	}
+const maxSlotResolvers = 8
+
+type slotCoord struct {
+	run     *slotRun
+	lw      *lockedWriter
+	pending sync.Locked[[]slotTask]
+	active  sync.Locked[int]
+	wake    chan struct{}
 }
 
-func (r *slotRun) runTasks(ctx context.Context, lw *lockedWriter, tasks []slotTask) error {
-	go group (ctx, limit = 8) {
-		for _, task := range tasks {
-			go {
-				r.resolve(ctx, lw, task)
+func resolveSlots(ctx context.Context, r *slotRun, w io.Writer) error {
+	initial := r.drain()
+	if len(initial) == 0 {
+		return r.joined()
+	}
+	c := &slotCoord{run: r, lw: newLockedWriter(w), wake: make(chan struct{}, 1)}
+	c.push(initial)
+	go group (ctx) {
+		for {
+			batch, done := c.takeReady()
+			if done {
+				break
+			}
+			for _, task := range batch {
+				go {
+					c.resolveOne(ctx, task)
+				}
+			}
+			if !c.awaitNext(ctx, len(batch)) {
+				break
 			}
 		}
 	}
-	return nil
+	err := r.joined()
+	if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+		return errors.Join(err, ctxErr)
+	}
+	return err
 }
 
-func (r *slotRun) resolve(ctx context.Context, lw *lockedWriter, task slotTask) {
+func (c *slotCoord) push(tasks []slotTask) {
+	if len(tasks) == 0 {
+		return
+	}
+	c.pending.WithLock(func(ts *[]slotTask) {
+		*ts = append(*ts, tasks...)
+	})
+}
+
+func (c *slotCoord) awaitNext(ctx context.Context, spawned int) bool {
+	if spawned > 0 {
+		return true
+	}
+	select {
+	case <-c.wake:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (c *slotCoord) takeReady() ([]slotTask, bool) {
+	var avail int
+	c.active.WithLock(func(n *int) {
+		avail = maxSlotResolvers - *n
+	})
+	var batch []slotTask
+	if avail > 0 {
+		c.pending.WithLock(func(ts *[]slotTask) {
+			if len(*ts) == 0 {
+				return
+			}
+			n := min(avail, len(*ts))
+			batch = append(batch, (*ts)[:n]...)
+			*ts = (*ts)[n:]
+		})
+	}
+	if len(batch) > 0 {
+		c.active.WithLock(func(n *int) {
+			*n += len(batch)
+		})
+		return batch, false
+	}
+	done := false
+	c.active.WithLock(func(n *int) {
+		if *n == 0 {
+			c.pending.WithLock(func(ts *[]slotTask) {
+				done = len(*ts) == 0
+			})
+		}
+	})
+	return nil, done
+}
+
+func (c *slotCoord) finish(children []slotTask) {
+	c.push(children)
+	c.active.WithLock(func(n *int) {
+		*n--
+	})
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *slotCoord) resolveOne(ctx context.Context, task slotTask) {
+	children := c.run.resolve(ctx, c.lw, task)
+	c.finish(children)
+}
+
+func (r *slotRun) resolve(ctx context.Context, lw *lockedWriter, task slotTask) []slotTask {
 	node, err := resolveNode(ctx, task.later)
 	if err != nil {
 		r.failSlot(lw, task.id, err)
-		return
+		return nil
 	}
 	nested := &slotQueue{run: r}
 	var buf bytes.Buffer
@@ -224,15 +312,15 @@ func (r *slotRun) resolve(ctx context.Context, lw *lockedWriter, task slotTask) 
 	buf.WriteString(`">`)
 	if err := writeNode(&buf, node, nested, ""); err != nil {
 		r.failSlot(lw, task.id, err)
-		return
+		return nil
 	}
 	buf.WriteString("</template>")
 	if err := lw.write(buf.Bytes()); err != nil {
 		r.fail(task.id, err)
-		return
+		return nil
 	}
 	lw.flush()
-	nested.publish()
+	return nested.found
 }
 
 func resolveNode(ctx context.Context, l *Later) (node Node, err error) {
@@ -256,7 +344,7 @@ func (r *slotRun) failSlot(lw *lockedWriter, id string, err error) {
 func writeNode(w io.Writer, p Part, q *slotQueue, parent string) error {
 	switch v := p.(type) {
 	case Element:
-		return writeElement(w, v, q)
+		return writeElement(w, v, q, parent)
 	case Text:
 		return writeEscaped(w, v.S)
 	case Trusted:
@@ -264,7 +352,7 @@ func writeNode(w io.Writer, p Part, q *slotQueue, parent string) error {
 	case Group:
 		return writeGroup(w, v, q, parent)
 	case *Island:
-		return writeIsland(w, v, q)
+		return writeIsland(w, v, q, parent)
 	case *Later:
 		return writeSlot(w, v, q, parent)
 	case Attribute:
@@ -275,14 +363,14 @@ func writeNode(w io.Writer, p Part, q *slotQueue, parent string) error {
 	return nil
 }
 
-func writeElement(w io.Writer, e Element, q *slotQueue) error {
+func writeElement(w io.Writer, e Element, q *slotQueue, parent string) error {
 	if isVoid(e.tag) {
 		return writeOpen(w, e)
 	}
 	if err := writeOpen(w, e); err != nil {
 		return err
 	}
-	if err := writeChildren(w, e.parts, q, e.tag); err != nil {
+	if err := writeChildren(w, e.parts, q, slotChildParent(parent, e.tag)); err != nil {
 		return err
 	}
 	return writeRaw(w, "</"+e.tag+">")
@@ -349,7 +437,7 @@ func writeGroup(w io.Writer, g Group, q *slotQueue, parent string) error {
 	return nil
 }
 
-func writeIsland(w io.Writer, i *Island, q *slotQueue) error {
+func writeIsland(w io.Writer, i *Island, q *slotQueue, parent string) error {
 	if !validWhen(i.When) {
 		return fmt.Errorf("view: island %q: when %q is not load, visible or idle", i.Entry, i.When)
 	}
@@ -361,7 +449,7 @@ func writeIsland(w io.Writer, i *Island, q *slotQueue) error {
 		return err
 	}
 	if fb := i.Fallback; fb != nil {
-		if err := writeNode(w, fb, q, "spira-island"); err != nil {
+		if err := writeNode(w, fb, q, slotChildParent(parent, "spira-island")); err != nil {
 			return err
 		}
 	}
@@ -402,6 +490,13 @@ func writeIslandOpen(w io.Writer, i *Island, props []byte) error {
 		return err
 	}
 	return writeRaw(w, `">`)
+}
+
+func slotChildParent(parent string, tag string) string {
+	if rawTextParent(parent) {
+		return parent
+	}
+	return tag
 }
 
 func parentForbidsSlot(parent string) bool {
@@ -448,12 +543,12 @@ func CheckSlots(n Node) error {
 func slotPlacement(p Part, parent string) error {
 	switch v := p.(type) {
 	case Element:
-		return elementSlots(v)
+		return elementSlots(v, parent)
 	case Group:
 		return groupSlots(v, parent)
 	case *Island:
 		if fb := v.Fallback; fb != nil {
-			return slotPlacement(fb, "spira-island")
+			return slotPlacement(fb, slotChildParent(parent, "spira-island"))
 		}
 	case *Later:
 		if parentForbidsSlot(parent) {
@@ -468,12 +563,12 @@ func slotPlacement(p Part, parent string) error {
 	return nil
 }
 
-func elementSlots(e Element) error {
+func elementSlots(e Element, parent string) error {
 	if isVoid(e.tag) {
 		return nil
 	}
 	for _, p := range e.parts {
-		slotPlacement(p, e.tag)?
+		slotPlacement(p, slotChildParent(parent, e.tag))?
 	}
 	return nil
 }

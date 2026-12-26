@@ -352,15 +352,22 @@ func TestIslandPropsMustBeObject(t *testing.T) {
 }
 
 type corpusRequest struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	When  string `json:"when"`
-	Props string `json:"props"`
+	Kind           string `json:"kind"`
+	ID             string `json:"id"`
+	When           string `json:"when"`
+	Props          string `json:"props"`
+	ParentID       string `json:"parent_id"`
+	ChildID        string `json:"child_id"`
+	ParentFallback string `json:"parent_fallback"`
+	ChildFallback  string `json:"child_fallback"`
+	ChildReady     string `json:"child_ready"`
+	ControlText    string `json:"control_text"`
 }
 
 type corpusResponse struct {
-	Valid    bool `json:"valid"`
-	Accepted bool `json:"accepted"`
+	Valid     bool `json:"valid"`
+	Accepted  bool `json:"accepted"`
+	Installed bool `json:"installed"`
 }
 
 type corpusLine struct {
@@ -418,11 +425,13 @@ var requiredCorpusCases = []string{
 	"island-props-malformed",
 	"island-props-array",
 	"island-props-string",
+	"island-props-empty",
+	"slot-nested-child-first",
 }
 
 func ownedCorpusKind(kind string) bool {
 	switch kind {
-	case "slot-id", "island-when", "island-props":
+	case "slot-id", "island-when", "island-props", "slot-nested-install":
 		return true
 	}
 	return false
@@ -477,6 +486,8 @@ func checkCorpusLine(t *testing.T, line corpusLine) {
 		checkCorpusWhen(t, line)
 	case "island-props":
 		checkCorpusProps(t, line)
+	case "slot-nested-install":
+		checkCorpusSlotNestedInstall(t, line)
 	case "sse-event-name", "sse-field":
 	default:
 		t.Fatalf("%s: unknown corpus kind %q", line.Name, line.Request.Kind)
@@ -518,6 +529,55 @@ func checkCorpusProps(t *testing.T, line corpusLine) {
 	}
 	if line.Response.Accepted != !rejected {
 		t.Fatalf("%s: response.accepted=%v conflicts with rejected=%v", line.Name, line.Response.Accepted, rejected)
+	}
+}
+
+func checkCorpusSlotNestedInstall(t *testing.T, line corpusLine) {
+	req := line.Request
+	if line.Reject || !line.Response.Installed {
+		t.Fatalf("%s: nested installation case must install without reject, got reject=%v installed=%v", line.Name, line.Reject, line.Response.Installed)
+	}
+	if !slotIDPatternRe.MatchString(req.ParentID) || !slotIDPatternRe.MatchString(req.ChildID) {
+		t.Fatalf("%s: parent id %q and child id %q must match the slot id form", line.Name, req.ParentID, req.ChildID)
+	}
+	if !strings.HasSuffix(req.ParentID, "-0") || !strings.HasSuffix(req.ChildID, "-1") {
+		t.Fatalf("%s: parent id %q must be issued first (-0) and child id %q second (-1)", line.Name, req.ParentID, req.ChildID)
+	}
+	parentNonce := req.ParentID[1:strings.LastIndex(req.ParentID, "-")]
+	childNonce := req.ChildID[1:strings.LastIndex(req.ChildID, "-")]
+	if parentNonce != childNonce {
+		t.Fatalf("%s: parent id %q and child id %q must share one nonce", line.Name, req.ParentID, req.ChildID)
+	}
+	texts := map[string]bool{}
+	for _, text := range []string{req.ParentFallback, req.ChildFallback, req.ChildReady, req.ControlText} {
+		if text == "" || (texts[text] ?? false) {
+			t.Fatalf("%s: nested installation texts must be non-empty and distinct, got %q", line.Name, text)
+		}
+		texts[text] = true
+	}
+	child := &view.Later{Fallback: view.T(req.ChildFallback), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.T(req.ChildReady), nil
+	}}
+	parent := &view.Later{Fallback: view.T(req.ParentFallback), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.Group{Nodes: []view.Node{child, view.Span(view.T(req.ControlText))}}, nil
+	}}
+	var b bytes.Buffer
+	if err := view.Render(t.Context(), &b, view.Div(parent)); err != nil {
+		t.Fatalf("%s: Render: %v", line.Name, err)
+	}
+	out := b.String()
+	open := orderedSlotIDs(out)
+	if len(open) != 2 || !strings.HasSuffix(open[0], "-0") || !strings.HasSuffix(open[1], "-1") {
+		t.Fatalf("%s: issued slot ids %v, want the parent (-0) then the nested child (-1)", line.Name, open)
+	}
+	if written := idSet(slotWrittenRe, out); !maps.Equal(idSet(slotOpenRe, out), written) {
+		t.Fatalf("%s: written slot ids %v do not equal issued slot ids %v", line.Name, keysOf(written), keysOf(idSet(slotOpenRe, out)))
+	}
+	issuedNonce := open[0][1:strings.LastIndex(open[0], "-")]
+	normalized := strings.ReplaceAll(out, "s"+issuedNonce+"-", "s"+parentNonce+"-")
+	expected := fmt.Sprintf(`<div><spira-slot id="%s">%s</spira-slot></div><template data-spira-slot="%s"><spira-slot id="%s">%s</spira-slot><span>%s</span></template><template data-spira-slot="%s">%s</template>`, req.ParentID, req.ParentFallback, req.ParentID, req.ChildID, req.ChildFallback, req.ControlText, req.ChildID, req.ChildReady)
+	if normalized != expected {
+		t.Fatalf("%s: normalized Render output %q, want %q", line.Name, normalized, expected)
 	}
 }
 
@@ -637,6 +697,90 @@ func TestResolverPanic(t *testing.T) {
 	}
 	if want := `<template data-spira-slot="` + ids[1] + `">good</template>`; !strings.Contains(out, want) {
 		t.Fatalf("output %q lacks the resolved good slot %q after the panic was contained", out, want)
+	}
+}
+
+func receiveStarted(started chan struct{}) bool {
+	select {
+	case <-started:
+		return true
+	case <-time.After(5 * time.Second):
+		return false
+	}
+}
+
+type canceledSlotOutcome struct {
+	renderErr  error
+	allStarted bool
+}
+
+func releaseAfterEightStart(cancel context.CancelFunc, started chan struct{}, release chan struct{}) bool {
+	defer close(release)
+	defer cancel()
+	for range 8 {
+		if !receiveStarted(started) {
+			return false
+		}
+	}
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	return true
+}
+
+func runCanceledSlotRender(ctx context.Context, slots view.Group, started chan struct{}, release chan struct{}) (canceledSlotOutcome, error) {
+	renderCtx, cancel := context.WithCancel(ctx)
+	var state sync.Locked[canceledSlotOutcome]
+	go group (ctx) {
+		go {
+			var out bytes.Buffer
+			err := view.Render(renderCtx, &out, slots)
+			state.WithLock(func(s *canceledSlotOutcome) {
+				s.renderErr = err
+			})
+		}
+		go {
+			ok := releaseAfterEightStart(cancel, started, release)
+			state.WithLock(func(s *canceledSlotOutcome) {
+				s.allStarted = ok
+			})
+		}
+	}
+	var got canceledSlotOutcome
+	state.WithLock(func(s *canceledSlotOutcome) {
+		got = *s
+	})
+	return got, nil
+}
+
+func TestCanceledSlotRenderReportsCancellation(t *testing.T) {
+	started := make(chan struct{}, 9)
+	release := make(chan struct{})
+	var slots view.Group
+	for range 9 {
+		slots.Nodes = append(slots.Nodes, &view.Later{
+			Fallback: view.T("loading"),
+			Resolve: func(ctx context.Context) (view.Node, error) {
+				select {
+				case started <- struct{}{}:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				<-release
+				return view.T("done"), nil
+			},
+		})
+	}
+	got, groupErr := runCanceledSlotRender(t.Context(), slots, started, release)
+	if groupErr != nil {
+		t.Fatalf("slot render group: %v", groupErr)
+		return
+	}
+	if !got.allStarted {
+		t.Fatal("the first eight slot resolvers did not start")
+		return
+	}
+	if !errors.Is(got.renderErr, context.Canceled) {
+		t.Fatalf("Render error = %v, want context cancellation while one slot is unstarted", got.renderErr)
 	}
 }
 

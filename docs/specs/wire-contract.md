@@ -13,6 +13,9 @@ A change to one side MUST change the other side and the corpus in the same commi
 - `view.Render` MUST count `n` from 0 for the slots of one call.
 - The client MUST compare the `id` attribute with the slot id byte for byte.
 - The client MUST NOT build a selector from a slot id.
+- The corpus nested installation case MUST name the parent slot issued first (`-0`) and the child slot issued second (`-1`) under one shared nonce, with the parent fallback, the child fallback, the child ready text and a control with no `id` inside the parent content.
+- `view.Render` MUST write the parent template holding the child slot with its fallback and the control, and MUST write the child template holding the child ready text, so each `data-spira-slot` matches its slot `id`.
+- The client MUST keep a child template that arrives before its parent slot exists and MUST install it after the parent template installs the child slot.
 
 ### Islands
 
@@ -39,7 +42,7 @@ A change to one side MUST change the other side and the corpus in the same commi
 
 - The file `wire/corpus.jsonl` MUST hold one JSON object in each line.
 - Each object MUST have the members `name`, `request`, `response` and `reject`.
-- The `request` member MUST name its kind: `slot-id`, `island-when`, `island-props`, `sse-event-name` or `sse-field`.
+- The `request` member MUST name its kind: `slot-id`, `island-when`, `island-props`, `sse-event-name`, `sse-field` or `slot-nested-install`.
 - The `reject` member MUST be true when the receiving side refuses the request.
 - The LoGOs tests and the frontend tests MUST read this file.
 - A test MUST NOT keep a copy of a corpus line.
@@ -55,5 +58,9 @@ A change to one side MUST change the other side and the corpus in the same commi
 
 - `TestWireCorpus` in `view/view_test.lgo` checks the slot and island lines against `view`.
 - `TestWireCorpus` in `live/corpus_test.lgo` checks the event lines against `live`. It fails when the package writes a field that the corpus does not hold.
+- `TestWireCorpus` in `view/view_test.lgo` checks the nested installation line against `view.Render`, replacing only the issued nonce with the corpus nonce before comparing issuance and ownership.
 - `frontend/test/corpus.test.ts` checks the slot and island lines against the client code.
+- `frontend/test/corpus.test.ts` checks the nested installation line against the client with the child template present before the parent template.
 - `frontend/test/inertia-corpus.test.ts` sends the Inertia vectors to the official client. It fails when the client takes a different action.
+
+- `island-props-empty` verifies that an explicit empty `props=""` attribute is rejected (`accepted: false`, `reject: true`) in both Go (`view/view_test.lgo`) and TypeScript (`frontend/test/corpus.test.ts`).

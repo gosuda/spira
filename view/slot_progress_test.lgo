@@ -1,0 +1,230 @@
+package view_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/view"
+
+	"logos/sync"
+)
+
+type progressActive struct {
+	state sync.Locked[progressActiveState]
+}
+
+type progressActiveState struct {
+	cur  int
+	peak int
+}
+
+func (a *progressActive) enter() {
+	a.state.WithLock(func(s *progressActiveState) {
+		s.cur++
+		if s.cur > s.peak {
+			s.peak = s.cur
+		}
+	})
+}
+
+func (a *progressActive) exit() {
+	a.state.WithLock(func(s *progressActiveState) {
+		s.cur--
+	})
+}
+
+func (a *progressActive) peak() int {
+	peak := 0
+	a.state.WithLock(func(s *progressActiveState) {
+		peak = s.peak
+	})
+	return peak
+}
+
+func observeSlotProgress(ctx context.Context, render func(context.Context) error, observe func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	go group (ctx) {
+		go {
+			render(ctx)?
+		}
+		observe()?
+	}
+	return nil
+}
+
+func TestPublishedChildStartsWhileSiblingWaits(t *testing.T) {
+	log := &eventLog{}
+	w := &recordingWriter{log: log}
+	releaseB := make(chan struct{})
+	cStarted := make(chan struct{}, 1)
+	child := &view.Later{Fallback: view.T("cf"), Resolve: func(ctx context.Context) (view.Node, error) {
+		log.add("c-started")
+		select {
+		case cStarted <- struct{}{}:
+			return view.T("c"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	parent := &view.Later{Fallback: view.T("af"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.Group{Nodes: []view.Node{view.T("a"), child}}, nil
+	}}
+	sibling := &view.Later{Fallback: view.T("bf"), Resolve: func(ctx context.Context) (view.Node, error) {
+		select {
+		case <-releaseB:
+			return view.T("b"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	err := observeSlotProgress(t.Context(), func(ctx context.Context) error {
+		return view.Render(ctx, w, view.Div(parent, sibling))
+	}, func() error {
+		defer close(releaseB)
+		if !receiveStarted(cStarted) {
+			return errors.New("published child did not start while sibling B was blocked")
+		}
+		if !parentFlushedBeforeChild(log.snapshot()) {
+			return errors.New("child started before its parent template was written and flushed")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("events %v: %v", log.snapshot(), err)
+	}
+	joined := strings.Join(log.snapshot(), "\n")
+	if !strings.Contains(joined, ">a<") || !strings.Contains(joined, ">b<") || !strings.Contains(joined, ">c<") {
+		t.Fatalf("events %q lack a, b or c template content", joined)
+	}
+	if got := countTemplateWrites(log.snapshot()); got != 3 {
+		t.Fatalf("%d slot templates written, want 3 (parent, sibling, child)", got)
+	}
+}
+
+func parentFlushedBeforeChild(events []string) bool {
+	flushedAfterTemplate := false
+	seenTemplate := false
+	for _, e := range events {
+		if e == "c-started" {
+			return flushedAfterTemplate
+		}
+		if strings.HasPrefix(e, "write:") && strings.Contains(e, `data-spira-slot="`) {
+			seenTemplate = true
+		} else if seenTemplate && e == "flush" {
+			flushedAfterTemplate = true
+		}
+	}
+	return false
+}
+
+func TestSlotResolverPeakIsEight(t *testing.T) {
+	tracker := &progressActive{}
+	started := make(chan struct{}, 12)
+	release := make(chan struct{})
+	var nodes []view.Node
+	for range 12 {
+		nodes = append(nodes, &view.Later{Fallback: view.T("f"), Resolve: func(ctx context.Context) (view.Node, error) {
+			tracker.enter()
+			defer tracker.exit()
+			select {
+			case started <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			select {
+			case <-release:
+				return view.T("done"), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}})
+	}
+	var buf bytes.Buffer
+	err := observeSlotProgress(t.Context(), func(ctx context.Context) error {
+		return view.Render(ctx, &buf, view.Group{Nodes: nodes})
+	}, func() error {
+		defer close(release)
+		for range 8 {
+			if !receiveStarted(started) {
+				return errors.New("fewer than eight slot resolvers started")
+			}
+		}
+		select {
+		case <-started:
+			return errors.New("a ninth slot resolver started while eight were blocked")
+		case <-time.After(100 * time.Millisecond):
+			return nil
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := tracker.peak(); got != 8 {
+		t.Fatalf("peak active resolvers = %d, want exactly 8", got)
+	}
+	if got := strings.Count(buf.String(), "data-spira-slot="); got != 12 {
+		t.Fatalf("output holds %d slot templates, want 12", got)
+	}
+}
+
+func TestSlotTemplateWriteFailureSuppressesNestedAndKeepsSibling(t *testing.T) {
+	log := &eventLog{}
+	innerRan := &eventLog{}
+	inner := &view.Later{Fallback: view.T("if"), Resolve: func(ctx context.Context) (view.Node, error) {
+		innerRan.add("ran")
+		return view.T("inner"), nil
+	}}
+	parent := &view.Later{Fallback: view.T("af"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.Group{Nodes: []view.Node{view.T("a"), inner}}, nil
+	}}
+	sibling := &view.Later{Fallback: view.T("bf"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.T("b"), nil
+	}}
+	w := &failingWriter{log: log, failOn: func(b []byte) bool {
+		return strings.Contains(string(b), ">a<")
+	}}
+	err := view.Render(t.Context(), w, view.Div(parent, sibling))
+	if !errors.Is(err, errBrokenWriter) {
+		t.Fatalf("Render error = %v, want the parent template write failure", err)
+		return
+	}
+	if len(innerRan.snapshot()) != 0 {
+		t.Fatal("the nested resolver ran although the parent template write failed")
+		return
+	}
+	if joined := strings.Join(log.snapshot(), "\n"); !strings.Contains(joined, ">b<") {
+		t.Fatalf("events %q lack the independent sibling template written after the failure", joined)
+	}
+}
+
+func TestResolverErrorsJoinBesideSuccess(t *testing.T) {
+	boomOne := errors.New("boom one")
+	boomTwo := errors.New("boom two")
+	badOne := &view.Later{Fallback: view.T("f1"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return nil, boomOne
+	}}
+	badTwo := &view.Later{Fallback: view.T("f2"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return nil, boomTwo
+	}}
+	good := &view.Later{Fallback: view.T("gf"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.T("good"), nil
+	}}
+	var buf bytes.Buffer
+	err := view.Render(t.Context(), &buf, view.Div(badOne, good, badTwo))
+	if !errors.Is(err, boomOne) || !errors.Is(err, boomTwo) {
+		t.Fatalf("Render error = %v, want both resolver errors joined", err)
+		return
+	}
+	out := buf.String()
+	if got := strings.Count(out, "<spira-error></spira-error>"); got != 2 {
+		t.Fatalf("output %q holds %d error templates, want 2", out, got)
+	}
+	if !strings.Contains(out, ">good<") {
+		t.Fatalf("output %q lacks the successful sibling template", out)
+	}
+}

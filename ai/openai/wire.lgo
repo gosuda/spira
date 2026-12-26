@@ -302,38 +302,33 @@ func (c *wireChunk) usageOf() ai.Usage {
 }
 
 func (e *embedResponse) vectors() ([][]float32, error) {
-	out := make([][]float32, len(e.Data))
-	for _, d := range e.Data {
-		if d.Index < 0 || int(d.Index) >= len(out) {
-			return nil, fmt.Errorf("ai/openai: embedding index %d is outside the %d vectors of the answer", d.Index, len(out))
-		}
-		if out[d.Index] != nil {
-			return nil, fmt.Errorf("ai/openai: embedding index %d is repeated in the answer", d.Index)
-		}
-		out[d.Index] = d.Embedding
-	}
-	if err := checkEmbeddingShape(out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return e.vectorsFor(len(e.Data))
 }
 
-func checkEmbeddingShape(out [][]float32) error {
-	for i, v := range out {
-		if v == nil {
-			return fmt.Errorf("ai/openai: embedding index %d is missing from the answer", i)
-		}
+func (e *embedResponse) vectorsFor(expected int) ([][]float32, error) {
+	if len(e.Data) != expected {
+		return nil, fmt.Errorf("ai/openai: embedding answer has %d vectors, want %d", len(e.Data), expected)
 	}
-	if len(out) > 0 {
-		dim := len(out[0])
+	out := make([][]float32, expected)
+	seen := make([]bool, expected)
+	dim := 0
+	for _, d := range e.Data {
+		if d.Index < 0 || int(d.Index) >= expected {
+			return nil, fmt.Errorf("ai/openai: embedding index %d is outside the %d vectors of the answer", d.Index, expected)
+		}
+		if seen[d.Index] {
+			return nil, fmt.Errorf("ai/openai: duplicate embedding index %d", d.Index)
+		}
+		if len(d.Embedding) == 0 {
+			return nil, fmt.Errorf("ai/openai: embedding index %d has an empty embedding", d.Index)
+		}
 		if dim == 0 {
-			return fmt.Errorf("ai/openai: embedding 0 has dimension 0")
+			dim = len(d.Embedding)
+		} else if len(d.Embedding) != dim {
+			return nil, fmt.Errorf("ai/openai: embedding index %d has %d dimensions, want %d", d.Index, len(d.Embedding), dim)
 		}
-		for i, v := range out {
-			if len(v) != dim {
-				return fmt.Errorf("ai/openai: embedding %d has dimension %d, want %d", i, len(v), dim)
-			}
-		}
+		seen[d.Index] = true
+		out[d.Index] = d.Embedding
 	}
-	return nil
+	return out, nil
 }

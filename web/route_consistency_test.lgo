@@ -1,0 +1,142 @@
+package web_test
+
+import (
+	"strings"
+	"testing"
+
+	"logos/rt"
+
+	"github.com/gosuda/spira/openapi"
+	"github.com/gosuda/spira/schema"
+	"github.com/gosuda/spira/web"
+)
+
+type routeDupInner struct {
+	Key    string `json:"key"`
+	KeyAlt string `json:"key,omitempty"`
+}
+
+type routeDupRootSame struct {
+	ID    string `json:"id"`
+	IDAlt string `json:"id,omitempty"`
+}
+
+type routeDupRootDiff struct {
+	ID    string `json:"id"`
+	IDAlt int64  `json:"id,omitempty"`
+}
+
+type routeDupImplicit struct {
+	ID    string
+	IDAlt string `json:"ID"`
+}
+
+type routeDupNested struct {
+	Inner routeDupInner `json:"inner"`
+}
+
+type routeDupBody struct {
+	Doc routeDupInner `body:"json"`
+}
+
+type routeDupBodyOption struct {
+	Doc rt.Option[routeDupInner] `body:"json"`
+}
+
+type routeInnerFree struct {
+	ID string `json:"id"`
+}
+
+type routeValidNamespaces struct {
+	PathID  string         `path:"id" json:"id"`
+	QueryID string         `query:"id" json:"id"`
+	ID      string         `json:"id"`
+	Doc     routeInnerFree `body:"json" json:"doc"`
+	Hidden  string         `json:"-"`
+	Hidden2 string         `json:"-"`
+}
+
+type routeManualIn struct {
+	ID string `json:"id"`
+}
+
+func assertRoutePanics(t *testing.T, label string, fn func(), wants ...string) {
+	t.Helper()
+	var msg string
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				msg = r.(string)
+			}
+		}()
+		fn()
+	}()
+	if msg == "" {
+		t.Fatalf("%s: expected panic, got none", label)
+	}
+	for _, w := range wants {
+		if !strings.Contains(msg, w) {
+			t.Fatalf("%s: panic %q missing %q", label, msg, w)
+		}
+	}
+}
+
+func TestRouteSchemaRejectsDuplicateJSONPropertyAtRoot(t *testing.T) {
+	assertRoutePanics(t, "same type", func() { _ = web.RouteSchema[routeDupRootSame]() }, `"id"`, "ID", "IDAlt")
+	assertRoutePanics(t, "different types", func() { _ = web.RouteSchema[routeDupRootDiff]() }, `"id"`, "ID", "IDAlt")
+	assertRoutePanics(t, "implicit name", func() { _ = web.RouteSchema[routeDupImplicit]() }, `"ID"`, "ID", "IDAlt")
+}
+
+func TestRouteSchemaRejectsDuplicateJSONPropertyInNestedRecords(t *testing.T) {
+	assertRoutePanics(t, "plain nested", func() { _ = web.RouteSchema[routeDupNested]() }, `"key"`, "Key", "KeyAlt")
+	assertRoutePanics(t, "body wrapper nested", func() { _ = web.RouteSchema[routeDupBody]() }, `"key"`, "Key", "KeyAlt")
+	assertRoutePanics(t, "optional body wrapper nested", func() { _ = web.RouteSchema[routeDupBodyOption]() }, `"key"`, "Key", "KeyAlt")
+}
+
+func TestRouteSchemaAllowsIndependentNamespacesAndSkippedFields(t *testing.T) {
+	got := web.RouteSchema[routeValidNamespaces]()
+	obj, ok := got.(schema.Object)
+	if !ok {
+		t.Fatalf("RouteSchema = %T, want schema.Object", got)
+	}
+	if len(obj.Fields) != 4 {
+		t.Fatalf("len(obj.Fields) = %d, want 4 with json-hidden fields omitted", len(obj.Fields))
+	}
+	byName := map[string]schema.Field{}
+	for _, f := range obj.Fields {
+		byName[f.Name] = f
+	}
+	for _, want := range []struct {
+		name   string
+		wire   string
+		source string
+	}{
+		{"PathID", "id", "path"},
+		{"QueryID", "id", "query"},
+		{"ID", "id", ""},
+		{"Doc", "doc", "body"},
+	} {
+		f, found := byName[want.name]
+		if !found {
+			t.Fatalf("field %s missing from %v", want.name, byName)
+		}
+		if f.Wire != want.wire || f.Source != want.source {
+			t.Fatalf("field %s = wire %q source %q, want wire %q source %q", want.name, f.Wire, f.Source, want.wire, want.source)
+		}
+	}
+}
+
+func TestOpenAPIDocumentRejectsManualDuplicateProperty(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "GET", "/dup", func(_ *web.Context, in routeManualIn) (web.Reply, error) {
+		return web.Data{Value: in.ID}, nil
+	})
+	manual := schema.Object{Fields: []schema.Field{
+		{Name: "First", Wire: "id", Schema: &schema.Node{Value: schema.String{}}},
+		{Name: "Second", Wire: "id", Schema: &schema.Node{Value: schema.String{}}},
+	}}
+	r.Describe("GET", "/dup", web.Doc{Returns: []web.Response{{Status: 200, Body: manual}}})
+	assertRoutePanics(t, "openapi manual object", func() {
+		_ = openapi.Document(r, openapi.Info{Title: "Dup", Version: "1"})
+	}, "duplicate json property", "id", "First", "Second")
+}
