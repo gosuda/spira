@@ -228,7 +228,20 @@ func TestH3StopSendsGOAWAYBeforeDrain(t *testing.T) {
 		}
 	}()
 	client := http3peer.NewRawClientConn(conn)
-	control, err := h3ControlStream(ctx, conn)
+	observer, err := quic.DialAddr(ctx, addr, clientTLS, &quic.Config{})
+	if err != nil {
+		t.Fatalf("dial observer: %v", err)
+		return
+	}
+	defer func() {
+		if observer.Context().Err() == nil {
+			if err := observer.CloseWithError(0, ""); err != nil {
+				t.Errorf("close observer connection: %v", err)
+			}
+		}
+	}()
+	sendH3ClientSettings(t, observer)
+	control, err := h3ControlStream(ctx, observer)
 	if err != nil {
 		t.Fatalf("control stream: %v", err)
 		return

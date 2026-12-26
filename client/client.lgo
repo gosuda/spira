@@ -20,6 +20,11 @@ type StatusError struct {
 	Status      int
 	ProblemType string
 	BodyLen     int
+	Err         error
+}
+
+func (e *StatusError) Unwrap() error {
+	return e.Err
 }
 
 func (e *StatusError) Error() string {
@@ -146,15 +151,7 @@ func call[Out any](ctx context.Context, c *Client, p prepared) (Out, error) {
 	}
 	defer resp.Body.Close()?
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		problemType, bodyLen, rerr := readErrorBody(resp.Header.Get("Content-Type"), resp.Body, c.MaxBody)
-		if rerr != nil {
-			return none, ErrUpstreamFailed.Wrap(fmt.Errorf("client: %s %s read error body: %w", p.method, p.path, rerr))
-		}
-		serr := statusError(resp.StatusCode, problemType, bodyLen)
-		if callerFault(resp.StatusCode) {
-			return none, resilience.Ignored(serr)
-		}
-		return none, serr
+		return none, handleErrorResponse(resp, c.MaxBody)
 	}
 	data, rerr := readLimited(resp.Body, c.MaxBody)
 	if rerr != nil {
@@ -171,6 +168,40 @@ func call[Out any](ctx context.Context, c *Client, p prepared) (Out, error) {
 		return none, ErrUpstreamFailed.Wrap(fmt.Errorf("client: %s %s decode: %w", p.method, p.path, uerr))
 	}
 	return out, nil
+}
+
+func handleErrorResponse(resp *http.Response, limit int64) error {
+	problemType, bodyLen, rerr := readErrorBody(resp.Header.Get("Content-Type"), resp.Body, limit)
+	var serr error
+	if rerr != nil {
+		readLen := 0
+		cause := rerr
+		partial := &partialReadError{}
+		if errors.As(rerr, &partial) {
+			readLen = partial.bodyLen
+			cause = partial.err
+		}
+		serr = statusError(resp.StatusCode, "", readLen, cause)
+	} else {
+		serr = statusError(resp.StatusCode, problemType, bodyLen, nil)
+	}
+	if callerFault(resp.StatusCode) {
+		return resilience.Ignored(serr)
+	}
+	return serr
+}
+
+type partialReadError struct {
+	bodyLen int
+	err     error
+}
+
+func (e *partialReadError) Error() string {
+	return e.err.Error()
+}
+
+func (e *partialReadError) Unwrap() error {
+	return e.err
 }
 
 func bodyless(method string, status int) bool {
@@ -193,7 +224,11 @@ func applyHeader(hreq *http.Request, header http.Header, jsonBody bool) {
 }
 
 func readLimited(body io.Reader, limit int64) ([]byte, error) {
-	data, rerr := io.ReadAll(io.LimitReader(body, limit+1))
+	readLimit := limit
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	data, rerr := io.ReadAll(io.LimitReader(body, readLimit))
 	if rerr != nil {
 		return nil, rerr
 	}
@@ -208,10 +243,16 @@ func readErrorBody(contentType string, body io.Reader, limit int64) (string, int
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	problem := err == nil && mediaType == "application/problem+json"
 	if !problem && limit <= math.MaxInt {
-		n := io.Copy(io.Discard, limited)?
+		n, rerr := io.Copy(io.Discard, limited)
+		if rerr != nil {
+			return "", 0, &partialReadError{bodyLen: int(n), err: rerr}
+		}
 		return "", int(n), nil
 	}
-	data := io.ReadAll(limited)?
+	data, rerr := io.ReadAll(limited)
+	if rerr != nil {
+		return "", 0, &partialReadError{bodyLen: len(data), err: rerr}
+	}
 	if !problem {
 		return "", len(data), nil
 	}
@@ -222,8 +263,8 @@ func readErrorBody(contentType string, body io.Reader, limit int64) (string, int
 	return p.Type, len(data), nil
 }
 
-func statusError(status int, problemType string, bodyLen int) error {
-	se := &StatusError{Status: status, ProblemType: problemType, BodyLen: bodyLen}
+func statusError(status int, problemType string, bodyLen int, readErr error) error {
+	se := &StatusError{Status: status, ProblemType: problemType, BodyLen: bodyLen, Err: readErr}
 	if status == http.StatusRequestTimeout {
 		return ErrUpstreamTimeout.Wrap(se)
 	}
