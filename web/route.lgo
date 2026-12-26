@@ -2,6 +2,7 @@ package web
 
 import (
 	"comptime"
+	"fmt"
 	"strings"
 
 	"github.com/gosuda/spira/schema"
@@ -44,11 +45,9 @@ func (r *Router) MountRoute(method string, pattern string, in schema.Schema, h H
 }
 
 func RouteSchema[In any]() schema.Schema {
-	found := schema.Of[In]()
-	obj, ok := found.(schema.Object)
-	if !ok {
-		return found
-	}
+	var val In
+	obj := schema.Object{}
+	unsupported := ""
 	const for _, f := range comptime.Fields[In]() {
 		tags := FieldTags{
 			Name:   f.Name,
@@ -60,26 +59,51 @@ func RouteSchema[In any]() schema.Schema {
 			Cookie: f.Tag.Get("cookie"),
 		}
 		key, source := BindingTag(tags)
-		present := false
-		for i := range obj.Fields {
-			match := obj.Fields[i].Name == f.Name
-			if match && key != "" {
-				obj.Fields[i].Wire = key
-			}
-			if match {
-				obj.Fields[i].Source = source
-				present = true
-			}
+		wire := schema.WireName(f.Tag.Get("json"), f.Name)
+		if key != "" {
+			wire = key
 		}
-		if !present && key != "" {
-			var field f.Type
-			found, ok := schema.FieldOf[f.Type](any(&field))
+		if wire == "" && source == "body" {
+			wire = f.Name
+		}
+		if wire != "" {
+			found, ok := RouteFieldSchema[f.Type](&val.[f], source)
 			if ok {
-				obj.Fields = append(obj.Fields, schema.Field{Name: f.Name, Wire: key, Source: source, Schema: &schema.Node{Value: found}})
+				obj.Fields = append(obj.Fields, schema.Field{Name: f.Name, Wire: wire, Source: source, Schema: &schema.Node{Value: found}})
+			} else {
+				unsupported = f.Name
 			}
 		}
 	}
+	if unsupported != "" {
+		panic(fmt.Sprintf("schema: %T.%s: unsupported type", val, unsupported))
+	}
 	return obj
+}
+
+func RouteFieldSchema[F any](dst *(F), source string) (schema.Schema, bool) {
+	const if comptime.IsStruct[F]() {
+		if source == "body" && BindJSONEmptyStructOption[F](dst) {
+			return RouteOptionValueSchema[F](dst)
+		}
+	}
+	return schema.FieldOf[F](any(dst))
+}
+
+func RouteOptionValueSchema[F any](dst *(F)) (schema.Schema, bool) {
+	var inner schema.Schema
+	ok := false
+	const if comptime.IsStruct[F]() {
+		const for _, f := range comptime.Fields[F]() {
+			const if f.Name == "Value" {
+				inner, ok = schema.FieldOf[f.Type](any(&dst.[f]))
+			}
+		}
+	}
+	if !ok {
+		return nil, false
+	}
+	return schema.Optional{Items: &schema.Node{Value: inner}}, true
 }
 
 func (r *Router) Describe(method string, pattern string, doc Doc) {

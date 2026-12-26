@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"logos/rt"
+
 	"github.com/gosuda/spira/schema"
 	"github.com/gosuda/spira/validate"
 	"github.com/gosuda/spira/web"
@@ -58,6 +60,23 @@ type BindDoc struct {
 
 type BindDocIn struct {
 	Doc BindDoc `body:"json"`
+}
+
+type BindOptionalListIn struct {
+	Tags []string? `body:"json"`
+}
+
+type BindRequiredListIn struct {
+	Tags []string `body:"json"`
+}
+
+type BindOptionShaped struct {
+	Value   string `json:"Value"`
+	Present bool   `json:"Present"`
+}
+
+type BindOptionShapedIn struct {
+	Doc BindOptionShaped `body:"json"`
 }
 
 func TestRouteBindsTypedFields(t *testing.T) {
@@ -202,6 +221,115 @@ func TestRouteBindsBodyField(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "go") {
 		t.Fatalf("body echo %q lacks the term", rec.Body.String())
 	}
+}
+
+func TestRouteBindsOptionalJSONListBody(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/tags", func(ctx *web.Context, in BindOptionalListIn) (web.Reply, error) {
+		if in.Tags != nil {
+			tags := in.Tags ?? []string{}
+			return web.Data{Value: $"present:{len(tags)}"}, nil
+		}
+		return web.Data{Value: "absent"}, nil
+	})
+	absent := httptest.NewRequest(http.MethodPost, "/tags", nil)
+	absent.Header.Set("Content-Type", "application/json")
+	rec := call(t, r, absent)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "absent") {
+		t.Fatalf("omitted optional list status %d body %q, want an absent option", rec.Code, rec.Body.String())
+		return
+	}
+	valid := httptest.NewRequest(http.MethodPost, "/tags", strings.NewReader(`["a","b"]`))
+	valid.Header.Set("Content-Type", "application/json")
+	rec = call(t, r, valid)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "present:2") {
+		t.Fatalf("valid optional list status %d body %q, want present:2", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRouteHandlesNullJSONListBodies(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/optional", func(ctx *web.Context, in BindOptionalListIn) (web.Reply, error) {
+		if in.Tags != nil {
+			tags := in.Tags ?? []string{}
+			return web.Data{Value: $"present:{len(tags)}"}, nil
+		}
+		return web.Data{Value: "absent"}, nil
+	})
+	web.Route(r, "POST", "/required", func(ctx *web.Context, in BindRequiredListIn) (web.Reply, error) {
+		return web.Data{Value: $"present:{len(in.Tags)}"}, nil
+	})
+	optionalNull := httptest.NewRequest(http.MethodPost, "/optional", strings.NewReader(`null`))
+	optionalNull.Header.Set("Content-Type", "application/json")
+	rec := call(t, r, optionalNull)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "absent") {
+		t.Fatalf("optional null list status %d body %q, want absent", rec.Code, rec.Body.String())
+	}
+	optionalMalformed := httptest.NewRequest(http.MethodPost, "/optional", strings.NewReader("\vnull"))
+	optionalMalformed.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, optionalMalformed), http.StatusBadRequest)
+	optionalWrapped := httptest.NewRequest(http.MethodPost, "/optional", strings.NewReader(" \t\r\nnull \t\r\n"))
+	optionalWrapped.Header.Set("Content-Type", "application/json")
+	rec = call(t, r, optionalWrapped)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "absent") {
+		t.Fatalf("wrapped optional null status %d body %q, want absent", rec.Code, rec.Body.String())
+	}
+	optionalItem := httptest.NewRequest(http.MethodPost, "/optional", strings.NewReader(`["a",null]`))
+	optionalItem.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, optionalItem), http.StatusBadRequest)
+	requiredNull := httptest.NewRequest(http.MethodPost, "/required", strings.NewReader(`null`))
+	requiredNull.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, requiredNull), http.StatusBadRequest)
+	requiredItem := httptest.NewRequest(http.MethodPost, "/required", strings.NewReader(`["a",null]`))
+	requiredItem.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, requiredItem), http.StatusBadRequest)
+}
+
+func TestRouteBindsRequiredStructShapedLikeAnOption(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/shaped", func(ctx *web.Context, in BindOptionShapedIn) (web.Reply, error) {
+		return web.Data{Value: in.Doc.Value}, nil
+	})
+	absent := httptest.NewRequest(http.MethodPost, "/shaped", nil)
+	absent.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, absent), http.StatusBadRequest)
+	valid := httptest.NewRequest(http.MethodPost, "/shaped", strings.NewReader(`{"Value":"ready","Present":false}`))
+	valid.Header.Set("Content-Type", "application/json")
+	rec := call(t, r, valid)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ready") {
+		t.Fatalf("valid option-shaped struct status %d body %q, want the decoded value", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBindJSONFieldKeepsCustomOptionIdentity(t *testing.T) {
+	var doc rt.Option[BindDoc]
+	var errs validate.Errors
+	rejected := &web.RejectLog{}
+	web.BindJSONField(&doc, web.BindSpec{Field: "doc", Rejected: rejected}, nil, &errs)
+	if len(errs) != 0 {
+		t.Fatalf("omitted custom option errors = %+v, want none", errs)
+	}
+	web.BindJSONField(&doc, web.BindSpec{Field: "doc", Rejected: rejected}, []byte(`{"term":"go"}`), &errs)
+	if len(errs) != 0 || !doc.Present || doc.Value.Term != "go" {
+		t.Fatalf("custom option errors = %+v value = %+v, want the decoded term", errs, doc)
+	}
+}
+
+func TestRouteRejectsOmittedRequiredJSONListBody(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/tags", func(ctx *web.Context, in BindRequiredListIn) (web.Reply, error) {
+		return web.Data{Value: $"present:{len(in.Tags)}"}, nil
+	})
+	valid := httptest.NewRequest(http.MethodPost, "/tags", strings.NewReader(`["a"]`))
+	valid.Header.Set("Content-Type", "application/json")
+	rec := call(t, r, valid)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "present:1") {
+		t.Fatalf("valid required list status %d body %q, want present:1", rec.Code, rec.Body.String())
+		return
+	}
+	absent := httptest.NewRequest(http.MethodPost, "/tags", nil)
+	absent.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, absent), http.StatusBadRequest)
 }
 
 func TestBindUnknownJSONMemberRejected(t *testing.T) {

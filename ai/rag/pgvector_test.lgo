@@ -606,3 +606,31 @@ func checkPgvectorOrder(t *testing.T, ctx context.Context, store *rag.Pgvector) 
 		t.Errorf("the score of the equal vector is %v, want 1", score)
 	}
 }
+
+func TestPgvectorTransactionFaultsKeepStoreFailed(t *testing.T) {
+	pool, err := db.Open("pgx", "postgres://spira@localhost:5432/spira_test?sslmode=disable")
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	if pool == nil {
+		panic("pg_test: db.Open returned no pool")
+	}
+	store, err := rag.NewPgvector(pool, &countEmbed{vector: []float32{1, 0, 0}}, "pg_closed_tx", 3)
+	if err != nil {
+		t.Fatalf("NewPgvector: %v", err)
+	}
+	if store == nil {
+		panic("pg_test: NewPgvector returned no store")
+	}
+	stopCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := pool.Stop(stopCtx); err != nil {
+		t.Fatalf("pool.Stop: %v", err)
+	}
+	if err := store.Add(t.Context(), []rag.Document{{ID: "d", Text: "text"}}); !errors.Is(err, rag.ErrStoreFailed) {
+		t.Fatalf("Add error = %v, want rag.store_failed", err)
+	}
+	if err := store.Delete(t.Context(), []string{"d"}); !errors.Is(err, rag.ErrStoreFailed) {
+		t.Fatalf("Delete error = %v, want rag.store_failed", err)
+	}
+}

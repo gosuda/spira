@@ -12,11 +12,15 @@ let reactLoads = 0;
 let wasmLoads = 0;
 let pendingLoads = 0;
 let pendingResolvers: Array<(value: { default: unknown }) => void> = [];
+let runImpl: ((instance: unknown) => Promise<void>) | null = null;
 class FakeGo {
 	importObject = { spira: true };
 
 	run(instance: unknown): Promise<void> {
 		runCalls.push(instance);
+		if (runImpl !== null) {
+			return runImpl(instance);
+		}
 		const contract = Reflect.get(globalThis, "__spiraIsland") as
 			| { hostId: string }
 			| undefined;
@@ -123,6 +127,33 @@ describe("island moves", () => {
 		expect(runCalls.length).toBe(1);
 		expect(el.querySelector('[data-go="program"]')).toBe(marker);
 		expect(box.contains(el)).toBe(true);
+	});
+
+	test("a moved wasm island still reports a late Go failure", async () => {
+		installStubs();
+		const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+		const rejectRun: { current?: (error: Error) => void } = {};
+		runImpl = () =>
+			new Promise<void>((_resolve, reject) => {
+				rejectRun.current = reject;
+			});
+		const el = island(wasmEntry);
+		el.id = "ticker-host";
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		const box = document.createElement("div");
+		document.body.append(box);
+		box.append(el);
+		await flushDispose();
+		rejectRun.current?.(new Error("go startup failed"));
+		await vi.waitFor(() => {
+			expect(spy).toHaveBeenCalled();
+		});
+		expect(String(spy.mock.calls[0]?.[0])).toContain("failed to mount island");
+		expect(el.querySelector("span")?.textContent).toBe("fallback");
+		expect(wasmLoads).toBe(1);
+		expect(runCalls.length).toBe(1);
 	});
 
 	test("a move followed by a removal starts no second Go program", async () => {

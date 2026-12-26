@@ -71,6 +71,9 @@ func ToolFromSchema[In any](name string, description string, call func(ctx conte
 				if filled {
 					return call(ctx, in)
 				}
+				if err := RejectRootNullItems[In](jsontext.Value(arguments)); err != nil {
+					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+				}
 				if err := json.Unmarshal([]byte(arguments), any(&in)); err != nil {
 					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
 				}
@@ -78,6 +81,15 @@ func ToolFromSchema[In any](name string, description string, call func(ctx conte
 			},
 		}
 	}
+}
+
+
+func RejectRootNullItems[In any](v jsontext.Value) error {
+	const switch In {
+	case ~[]string:
+		return RejectNullArrayItems(v)
+	}
+	return nil
 }
 
 type ToolFieldContext struct {
@@ -163,12 +175,22 @@ func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
 		if filled {
 			return nil
 		}
-		if err := RecodeToolValue(any(dst), v); err != nil {
-			var zero F
-			return fmt.Errorf("field %q: unsupported type %T: %w", at, zero, err)
-		}
-		return nil
+		return RecodeToolFieldValue[F](dst, v, at)
 	}
+}
+
+func RecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
+	const switch F {
+	case ~[]string:
+		if err := RejectNullArrayItems(v); err != nil {
+			return fmt.Errorf("field %q: %w", at, err)
+		}
+	}
+	if err := RecodeToolValue(any(dst), v); err != nil {
+		var zero F
+		return fmt.Errorf("field %q: unsupported type %T: %w", at, zero, err)
+	}
+	return nil
 }
 
 func FillToolValue(dst any, v jsontext.Value) (bool, error) {
@@ -501,7 +523,7 @@ func stripLeadingZeros(digits string) string {
 
 func toolFillSlice(dst any, v jsontext.Value) (bool, error) {
 	if toolRequiredSlice(dst) {
-		if err := rejectNullArrayItems(v); err != nil {
+		if err := RejectNullArrayItems(v); err != nil {
 			return true, err
 		}
 	}
@@ -527,7 +549,7 @@ func toolRequiredSlice(dst any) bool {
 	return false
 }
 
-func rejectNullArrayItems(v jsontext.Value) error {
+func RejectNullArrayItems(v jsontext.Value) error {
 	var items []jsontext.Value
 	if err := json.Unmarshal([]byte(v), &items); err != nil {
 		return nil
@@ -574,6 +596,13 @@ func toolFillSliceB(dst any, v jsontext.Value) (bool, error) {
 		return true, RecodeToolValue(p, v)
 	case *[]float64:
 		return true, RecodeToolValue(p, v)
+	case *[][]byte:
+		out, err := toolByteStringList(v)
+		if err != nil {
+			return true, err
+		}
+		*p = out
+		return true, nil
 	case *[]time.Time:
 		return true, RecodeToolValue(p, v)
 	case *[]time.Duration:
@@ -585,6 +614,22 @@ func toolFillSliceB(dst any, v jsontext.Value) (bool, error) {
 		return true, nil
 	}
 	return false, nil
+}
+
+func toolByteStringList(v jsontext.Value) ([][]byte, error) {
+	var arr []jsontext.Value
+	if err := json.Unmarshal([]byte(v), &arr); err != nil {
+		return nil, fmt.Errorf("want an array")
+	}
+	out := make([][]byte, 0, len(arr))
+	for _, item := range arr {
+		s, err := toolJSONString(item)
+		if err != nil {
+			return nil, fmt.Errorf("want a string")
+		}
+		out = append(out, []byte(s))
+	}
+	return out, nil
 }
 func toolDurationList(v jsontext.Value) ([]time.Duration, error) {
 	var arr []jsontext.Value
@@ -620,7 +665,7 @@ func toolWrapOptionSlice[E any](dst *rt.Option[[]E], v jsontext.Value) (bool, er
 		*dst = rt.Option[[]E]{}
 		return true, nil
 	}
-	if err := rejectNullArrayItems(v); err != nil {
+	if err := RejectNullArrayItems(v); err != nil {
 		return true, err
 	}
 	var e []E

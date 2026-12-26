@@ -273,6 +273,32 @@ type hiddenBound struct {
 	Page  int64  `query:"page"`
 }
 
+type independentSourceIDs struct {
+	PathID  string `path:"id" json:"id"`
+	QueryID string `query:"id" json:"id"`
+}
+
+func TestRouteSchemaAllowsIndependentSourcesWithOneJSONName(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "GET", "/things/{id}", func(ctx *web.Context, in independentSourceIDs) (web.Reply, error) {
+		return web.Empty{}, nil
+	})
+	obj, ok := r.Routes()[0].In.(schema.Object)
+	if !ok {
+		t.Fatalf("route schema is %T, want schema.Object", r.Routes()[0].In)
+		return
+	}
+	sources := map[string]string{}
+	for _, f := range obj.Fields {
+		if f.Wire == "id" {
+			sources[f.Source] = f.Name
+		}
+	}
+	if (sources["path"] ?? "") != "PathID" || (sources["query"] ?? "") != "QueryID" {
+		t.Fatalf("independent id fields = %v, want PathID path and QueryID query", sources)
+	}
+}
+
 func TestRouteSchemaKeepsBoundFieldsThatJSONHides(t *testing.T) {
 	r := web.NewRouter()
 	web.Route(r, "GET", "/things", func(ctx *web.Context, in hiddenBound) (web.Reply, error) {

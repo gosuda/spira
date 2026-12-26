@@ -57,3 +57,5 @@ A change to one side MUST change the other side and the corpus in the same commi
 - `TestWireCorpus` in `live/corpus_test.lgo` checks the event lines against `live`. It fails when the package writes a field that the corpus does not hold.
 - `frontend/test/corpus.test.ts` checks the slot and island lines against the client code.
 - `frontend/test/inertia-corpus.test.ts` sends the Inertia vectors to the official client. It fails when the client takes a different action.
+
+- `island-props-empty` verifies that an explicit empty `props=""` attribute is rejected (`accepted: false`, `reject: true`) in both Go (`view/view_test.lgo`) and TypeScript (`frontend/test/corpus.test.ts`).

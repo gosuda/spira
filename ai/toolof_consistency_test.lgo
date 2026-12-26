@@ -1,0 +1,79 @@
+package ai_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/ai"
+)
+
+type tagList []string
+
+type chunkToolIn struct {
+	Chunks [][]byte `json:"chunks"`
+	Tags   tagList  `json:"tags"`
+}
+
+func TestToolOfByteSlicesAndNamedStringSlice(t *testing.T) {
+	var got chunkToolIn
+	tool := ai.ToolOf("chunks", "decode chunks", func(_ context.Context, in chunkToolIn) (string, error) {
+		got = in
+		return "ok", nil
+	})
+	if !strings.Contains(tool.Schema, `"chunks"`) || !strings.Contains(tool.Schema, `"tags"`) {
+		t.Fatalf("schema = %s, want chunks and tags", tool.Schema)
+	}
+	res, err := tool.Call(context.Background(), `{"chunks":["abc","YQ=="],"tags":["one","two"]}`)
+	if err != nil {
+		t.Fatalf("tool.Call failed: %v", err)
+	}
+	if res != "ok" {
+		t.Fatalf("res = %q, want ok", res)
+	}
+	if len(got.Chunks) != 2 || string(got.Chunks[0]) != "abc" || string(got.Chunks[1]) != "YQ==" {
+		t.Fatalf("got.Chunks = %q, want [abc YQ==]", got.Chunks)
+	}
+	if len(got.Tags) != 2 || got.Tags[0] != "one" || got.Tags[1] != "two" {
+		t.Fatalf("got.Tags = %v, want [one two]", got.Tags)
+	}
+}
+
+func TestToolOfNamedStringSliceRejectsNullItems(t *testing.T) {
+	var got chunkToolIn
+	tool := ai.ToolOf("chunks", "decode chunks", func(_ context.Context, in chunkToolIn) (string, error) {
+		got = in
+		return "ok", nil
+	})
+	if _, err := tool.Call(context.Background(), `{"chunks":[],"tags":[null]}`); err == nil || !strings.Contains(err.Error(), "null in array item 0") {
+		t.Fatalf("null item error = %v, want null in array item 0", err)
+	}
+	res, err := tool.Call(context.Background(), `{"chunks":[],"tags":[""]}`)
+	if err != nil {
+		t.Fatalf("explicit empty string failed: %v", err)
+	}
+	if res != "ok" || len(got.Tags) != 1 || got.Tags[0] != "" {
+		t.Fatalf("explicit empty string result = %q tags %v, want one empty tag", res, got.Tags)
+	}
+}
+
+func TestToolOfRootNamedStringSliceRejectsNullItems(t *testing.T) {
+	ran := false
+	tool := ai.ToolOf[tagList]("tags", "decode root tags", func(_ context.Context, in tagList) (string, error) {
+		ran = true
+		return in[0], nil
+	})
+	if _, err := tool.Call(context.Background(), `[null]`); err == nil || !strings.Contains(err.Error(), "null in array item 0") {
+		t.Fatalf("root null item error = %v, want null in array item 0", err)
+	}
+	if ran {
+		t.Fatal("root null item ran the function")
+	}
+	res, err := tool.Call(context.Background(), `[""]`)
+	if err != nil {
+		t.Fatalf("root explicit empty string failed: %v", err)
+	}
+	if res != "" || !ran {
+		t.Fatalf("root explicit empty string result = %q ran %t", res, ran)
+	}
+}

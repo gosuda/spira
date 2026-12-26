@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bytes"
 	"comptime"
 	"encoding/json/v2"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -184,7 +186,7 @@ func LogRejected(rejected *RejectLog) {
 	slog.Debug("web: bind rejected", "rejected", rejected.Text())
 }
 
-func unknownMember(err error) (string, bool) {
+func UnknownMember(err error) (string, bool) {
 	serr := &json.SemanticError{}
 	if !errors.As(err, &serr) {
 		return "", false
@@ -273,7 +275,7 @@ func BindBodies[In any](row *In, body []byte, errs *validate.Errors, rejected *R
 	const for _, f := range comptime.Fields[In]() {
 		if f.Tag.Get("body") == "json" {
 			spec := BindSpec{Field: f.Name, Source: "body", Key: "json", Rejected: rejected}
-			BindJSONField(any(&row.[f]), spec, body, errs)
+			BindJSONField[f.Type](&row.[f], spec, body, errs)
 		}
 	}
 }
@@ -424,14 +426,30 @@ func ReadBody(req *http.Request, max int64) ([]byte, error) {
 	return data, nil
 }
 
-func BindJSONField(dst any, spec BindSpec, body []byte, errs *validate.Errors) {
+func BindJSONField[F any](dst *(F), spec BindSpec, body []byte, errs *validate.Errors) {
 	if len(body) == 0 {
+		structType := false
+		const if comptime.IsStruct[F]() {
+			structType = true
+		}
+		if structType {
+			if BindJSONEmptyStructOption[F](dst) {
+				return
+			}
+		} else if BindJSONEmptyLanguageOption[F](dst) {
+			return
+		}
 		spec.Rejected.Add(spec.Field, "body", "empty body")
 		errs.Require(false, spec.Field, "body", $"web: bind {spec.Field} needs a JSON body")
 		return
 	}
-	if err := json.Unmarshal(body, dst, json.RejectUnknownMembers(true)); err != nil {
-		if name, ok := unknownMember(err); ok {
+	if err := ValidateBindJSONNullValue[F](dst, body, false); err != nil {
+		spec.Rejected.Add(spec.Field, "null", err.Error())
+		errs.Require(false, spec.Field, "null", $"web: bind {spec.Field} has null JSON")
+		return
+	}
+	if err := UnmarshalBindJSON[F](dst, body); err != nil {
+		if name, ok := UnknownMember(err); ok {
 			spec.Rejected.Add(name, "unknown", err.Error())
 			errs.Require(false, name, "unknown", $"web: bind {name} is not a known field")
 			return
@@ -439,6 +457,204 @@ func BindJSONField(dst any, spec BindSpec, body []byte, errs *validate.Errors) {
 		spec.Rejected.Add(spec.Field, "body", err.Error())
 		errs.Require(false, spec.Field, "body", "web: bind body is not valid JSON for this request")
 	}
+}
+
+func BindJSONEmptyStructOption[F any](dst *(F)) bool {
+	matched := false
+	const if comptime.IsStruct[F]() {
+		const for _, f := range comptime.Fields[F]() {
+			const if f.Name == "Value" {
+				const if comptime.TypeOf[F]() == comptime.TypeOf[rt.Option[f.Type]]() {
+					matched = true
+				}
+			}
+		}
+	}
+	return matched
+}
+
+func BindJSONEmptyLanguageOption[F any](dst *(F)) bool {
+	matched := false
+	const switch F {
+	case string?, bool?,
+		int?, int8?, int16?, int32?, int64?,
+		uint?, uint8?, uint16?, uint32?, uint64?,
+		float32?, float64?, []byte?, time.Time?, time.Duration?,
+		[]string?, []bool?,
+		[]int?, []int8?, []int16?, []int32?, []int64?,
+		[]uint?, []uint16?, []uint32?, []uint64?,
+		[]float32?, []float64?, []time.Time?, []time.Duration?:
+		matched = true
+	}
+	return matched
+}
+
+func BindJSONShape[F any](dst *(F)) bool {
+	structType := false
+	const if comptime.IsStruct[F]() {
+		structType = true
+	}
+	if structType {
+		return BindJSONEmptyStructOption[F](dst)
+	}
+	return BindJSONEmptyLanguageOption[F](dst)
+}
+
+func BindBoolPointer(v any) bool {
+	_, ok := v.(*bool)
+	return ok
+}
+
+func ValidateBindJSONNullValue[F any](dst *(F), body []byte, inOption bool) error {
+	if !bytes.Contains(body, []byte("null")) {
+		return nil
+	}
+	const switch F {
+	case ~[]string, ~[]bool,
+		~[]int, ~[]int8, ~[]int16, ~[]int32, ~[]int64,
+		~[]uint, ~[]uint8, ~[]uint16, ~[]uint32, ~[]uint64,
+		~[]float32, ~[]float64, ~[][]byte, ~[]time.Time, ~[]time.Duration:
+		return ValidateNullScalarBody(body, inOption)
+	}
+	const switch F {
+	case rt.Option[[]string], []string?, rt.Option[[]bool], []bool?,
+		rt.Option[[]int], []int?, rt.Option[[]int8], []int8?, rt.Option[[]int16], []int16?, rt.Option[[]int32], []int32?, rt.Option[[]int64], []int64?,
+		rt.Option[[]uint], []uint?, rt.Option[[]uint16], []uint16?, rt.Option[[]uint32], []uint32?, rt.Option[[]uint64], []uint64?,
+		rt.Option[[]float32], []float32?, rt.Option[[]float64], []float64?, rt.Option[[]time.Time], []time.Time?, rt.Option[[]time.Duration], []time.Duration?:
+		return ValidateOptionalNullArrayBody(body)
+	case rt.Option[string], string?, rt.Option[bool], bool?,
+		rt.Option[int], int?, rt.Option[int8], int8?, rt.Option[int16], int16?, rt.Option[int32], int32?, rt.Option[int64], int64?,
+		rt.Option[uint], uint?, rt.Option[uint8], uint8?, rt.Option[uint16], uint16?, rt.Option[uint32], uint32?, rt.Option[uint64], uint64?,
+		rt.Option[float32], float32?, rt.Option[float64], float64?, rt.Option[[]byte], []byte?, rt.Option[time.Time], time.Time?, rt.Option[time.Duration], time.Duration?:
+		return nil
+	}
+	const if comptime.IsStruct[F]() {
+		if !inOption && BindJSONShape[F](dst) {
+			return ValidateBindJSONOptionNull[F](dst, body)
+		}
+	}
+	return nil
+}
+
+
+func ValidateNullScalarBody(body []byte, inOption bool) error {
+	if BindJSONNull(body) {
+		if inOption {
+			return nil
+		}
+		return fmt.Errorf("null in body")
+	}
+	return RejectNullArrayItems(jsontext.Value(body))
+}
+
+func ValidateOptionalNullArrayBody(body []byte) error {
+	if BindJSONNull(body) {
+		return nil
+	}
+	return RejectNullArrayItems(jsontext.Value(body))
+}
+
+func ValidateBindJSONOptionNull[F any](dst *(F), body []byte) error {
+	var err error
+	const if comptime.IsStruct[F]() {
+		const for _, f := range comptime.Fields[F]() {
+			if f.Name == "Value" {
+				err = ValidateBindJSONNullValue[f.Type](&dst.[f], body, true)
+			}
+		}
+	}
+	return err
+}
+
+func BindJSONNull(body []byte) bool {
+	return bytes.Equal(bytes.Trim(body, " \t\r\n"), []byte("null"))
+}
+
+func RejectNullArrayItems(v jsontext.Value) error {
+	var items []jsontext.Value
+	if err := json.Unmarshal([]byte(v), &items); err != nil {
+		return nil
+	}
+	for i, item := range items {
+		if len(item) == 0 || string(item) == "null" {
+			return fmt.Errorf("null in array item %d", i)
+		}
+	}
+	return nil
+}
+
+func UnmarshalBindJSON[F any](dst *(F), body []byte) error {
+	const switch F {
+	case rt.Option[string], rt.Option[bool],
+		rt.Option[int], rt.Option[int8], rt.Option[int16], rt.Option[int32], rt.Option[int64],
+		rt.Option[uint], rt.Option[uint8], rt.Option[uint16], rt.Option[uint32], rt.Option[uint64],
+		rt.Option[float32], rt.Option[float64], rt.Option[[]byte], rt.Option[time.Time], rt.Option[time.Duration],
+		rt.Option[[]string], rt.Option[[]bool],
+		rt.Option[[]int], rt.Option[[]int8], rt.Option[[]int16], rt.Option[[]int32], rt.Option[[]int64],
+		rt.Option[[]uint], rt.Option[[]uint16], rt.Option[[]uint32], rt.Option[[]uint64],
+		rt.Option[[]float32], rt.Option[[]float64], rt.Option[[]time.Time], rt.Option[[]time.Duration]:
+		if BindJSONNull(body) {
+			return nil
+		}
+		if err := json.Unmarshal(body, &dst.Value, json.RejectUnknownMembers(true)); err != nil {
+			return err
+		}
+		dst.Present = true
+		return nil
+	case string?, bool?,
+		int?, int8?, int16?, int32?, int64?,
+		uint?, uint8?, uint16?, uint32?, uint64?,
+		float32?, float64?, []byte?, time.Time?, time.Duration?,
+		[]string?, []bool?,
+		[]int?, []int8?, []int16?, []int32?, []int64?,
+		[]uint?, []uint16?, []uint32?, []uint64?,
+		[]float32?, []float64?, []time.Time?, []time.Duration?:
+		if BindJSONNull(body) {
+			return nil
+		}
+		return UnmarshalBindJSONPayloadOption(body, dst)
+	}
+	const if comptime.IsStruct[F]() {
+		if BindJSONShape[F](dst) {
+			if BindJSONNull(body) {
+				return nil
+			}
+			return UnmarshalBindJSONOption[F](dst, body)
+		}
+	}
+	return json.Unmarshal(body, dst, json.RejectUnknownMembers(true))
+}
+
+
+func UnmarshalBindJSONPayloadOption[T any](body []byte, dst *(T?)) error {
+	var payload T
+	if err := json.Unmarshal(body, &payload, json.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	*dst = payload
+	return nil
+}
+
+func UnmarshalBindJSONOption[F any](dst *(F), body []byte) error {
+	var decodeErr error
+	var present any
+	const if comptime.IsStruct[F]() {
+		const for _, f := range comptime.Fields[F]() {
+			if f.Name == "Value" {
+				decodeErr = json.Unmarshal(body, &dst.[f], json.RejectUnknownMembers(true))
+			}
+			if f.Name == "Present" && BindBoolPointer(any(&dst.[f])) {
+				present = any(&dst.[f])
+			}
+		}
+	}
+	if decodeErr != nil {
+		return decodeErr
+	}
+	if present != nil {
+		SetPresentAny(present)
+	}
+	return nil
 }
 
 func SetStringAny(dst any, raw string) error {

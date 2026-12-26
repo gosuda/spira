@@ -61,7 +61,7 @@ func (s *Service) Run(ctx context.Context, id string, t Turn) (ai.Reply, error) 
 	case remember, recorderModel:
 		return ai.Reply{}, ErrAlreadyWrapped.Err()
 	}
-	rec := &recorder{}
+	rec := &recorder{call: pendingAssistantCall(t.Request.Messages)}
 	reply, err := ai.Run(ctx, rec.wrap(Remember(s, id)(t.Model)), t.Request, t.Limits)
 	if err != nil {
 		return ai.Reply{}, fmt.Errorf("ai/session: run: %w", err)
@@ -73,6 +73,17 @@ func (s *Service) Run(ctx context.Context, id string, t Turn) (ai.Reply, error) 
 		return ai.Reply{}, err
 	}
 	return reply, nil
+}
+
+func pendingAssistantCall(messages []ai.Message) ai.Message? {
+	if len(messages) == 0 {
+		return nil
+	}
+	last := messages[len(messages)-1]
+	if last.Role == ai.RoleAssistant && hasCalls(last) {
+		return last
+	}
+	return nil
 }
 
 type recorder struct {

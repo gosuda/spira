@@ -1,0 +1,103 @@
+package openapi_test
+
+import (
+	"encoding/json/v2"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"logos/rt"
+
+	"github.com/gosuda/spira/openapi"
+	"github.com/gosuda/spira/web"
+)
+
+type optionalRecordDoc struct {
+	Term string `json:"term"`
+}
+
+type optionalRecordRouteIn struct {
+	Body rt.Option[optionalRecordDoc] `body:"json"`
+}
+
+type servedOptionalBodyDoc struct {
+	Paths map[string]struct {
+		Post struct {
+			RequestBody struct {
+				Required bool `json:"required"`
+				Content  map[string]struct {
+					Schema openapi.Schema `json:"schema"`
+				} `json:"content"`
+			} `json:"requestBody"`
+		} `json:"post"`
+	} `json:"paths"`
+}
+
+func TestOptionalRecordRequestBody(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/search", func(ctx *web.Context, in optionalRecordRouteIn) (web.Reply, error) {
+		if !in.Body.Present {
+			return web.Data{Value: "absent"}, nil
+		}
+		return web.Data{Value: "present:" + in.Body.Value.Term}, nil
+	})
+	openapi.Mount(r, fixtureInfo())
+	requireOptionalRecordRouteBinds(t, r)
+	requireOptionalRecordOpenAPIBody(t, r)
+}
+
+func requireOptionalRecordRouteBinds(t *testing.T, r *web.Router) {
+	t.Helper()
+	absent := httptest.NewRequest(http.MethodPost, "/search", nil)
+	absent.Header.Set("Content-Type", "application/json")
+	recAbsent := httptest.NewRecorder()
+	r.ServeHTTP(recAbsent, absent)
+	if recAbsent.Code != http.StatusOK || !strings.Contains(recAbsent.Body.String(), "absent") {
+		t.Fatalf("omitted optional record status %d body %q, want 200 absent", recAbsent.Code, recAbsent.Body.String())
+		return
+	}
+	present := httptest.NewRequest(http.MethodPost, "/search", strings.NewReader(`{"term":"go"}`))
+	present.Header.Set("Content-Type", "application/json")
+	recPresent := httptest.NewRecorder()
+	r.ServeHTTP(recPresent, present)
+	if recPresent.Code != http.StatusOK || !strings.Contains(recPresent.Body.String(), "present:go") {
+		t.Fatalf("present optional record status %d body %q, want 200 present:go", recPresent.Code, recPresent.Body.String())
+	}
+}
+
+func requireOptionalRecordOpenAPIBody(t *testing.T, r *web.Router) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("openapi status %d, want 200", rec.Code)
+		return
+	}
+	var doc servedOptionalBodyDoc
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode openapi: %v", err)
+		return
+	}
+	item, ok := doc.Paths["/search"]
+	if !ok {
+		t.Fatal("missing /search path in OpenAPI document")
+		return
+	}
+	if item.Post.RequestBody.Required {
+		t.Fatal("optional record requestBody marked required = true, want false")
+		return
+	}
+	media, ok := item.Post.RequestBody.Content["application/json"]
+	if !ok {
+		t.Fatal("missing application/json requestBody content")
+		return
+	}
+	if _, hasTerm := media.Schema.Properties["term"]; !hasTerm {
+		t.Fatalf("requestBody schema properties = %+v, want unwrapped term property", media.Schema.Properties)
+		return
+	}
+	if _, hasValue := media.Schema.Properties["Value"]; hasValue {
+		t.Fatalf("requestBody schema leaked rt.Option wrapper properties: %+v", media.Schema.Properties)
+	}
+}

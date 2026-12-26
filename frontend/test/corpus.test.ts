@@ -140,6 +140,7 @@ const REQUIRED_CORPUS_CASES = [
 	"island-props-malformed",
 	"island-props-array",
 	"island-props-string",
+	"island-props-empty",
 ] as const;
 
 const loader = vi.fn(() => Promise.resolve({ default: reactFixture }));

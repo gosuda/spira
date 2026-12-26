@@ -130,7 +130,7 @@ func call[Out any](ctx context.Context, c *Client, p prepared) (Out, error) {
 	}
 	hreq, nerr := http.NewRequestWithContext(ctx, p.method, c.Base+p.path, body)
 	if nerr != nil {
-		return none, ErrRequestFailed.Wrap(fmt.Errorf("client: new request %s %s: %w", p.method, p.path, nerr))
+		return none, resilience.Ignored(ErrRequestFailed.Wrap(fmt.Errorf("client: new request %s %s: %w", p.method, p.path, nerr)))
 	}
 	applyHeader(hreq, p.header, p.payload != nil)
 	resp, derr := c.HTTP.Do(hreq)
