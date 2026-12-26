@@ -1,6 +1,7 @@
-package bus
+package bus_test
 
 import (
+	"github.com/gosuda/spira/bus"
 	"context"
 	"fmt"
 	"runtime"
@@ -9,7 +10,7 @@ import (
 )
 
 func BenchmarkSubscriberChurn(b *testing.B) {
-	topic := NewTopic[int](1024)
+	topic := bus.NewTopic[int](1024)
 	b.ReportAllocs()
 	for b.Loop() {
 		churnSubscribers(b, topic)
@@ -23,7 +24,7 @@ func BenchmarkSubscriberChurn(b *testing.B) {
 	b.ReportMetric(float64(live.HeapAlloc)-float64(released.HeapAlloc), "retained-B")
 }
 
-func churnSubscribers(b *testing.B, topic *Topic[int]) {
+func churnSubscribers(b *testing.B, topic *bus.Topic[int]) {
 	ctx, cancel := context.WithTimeout(b.Context(), 5*time.Second)
 	defer cancel()
 	var channels [256]<-chan int
@@ -82,7 +83,7 @@ func BenchmarkSharedParentCancellation(b *testing.B) {
 }
 
 func runSharedParentCancellation(b *testing.B, n int) {
-	topic := NewTopic[int](64)
+	topic := bus.NewTopic[int](64)
 	const liveCount = 4
 	ctx, cancel := context.WithTimeout(b.Context(), 60*time.Second)
 	defer cancel()
@@ -101,7 +102,7 @@ func runSharedParentCancellation(b *testing.B, n int) {
 		stormNanos += sn
 		stormPublishNanos += spn
 		fullNanos += fn
-		liveN, slots := subscriberStats(topic)
+		liveN, slots := bus.SubscriberSlotsForTest(topic)
 		if liveN != liveCount {
 			b.Fatalf("after a storm the topic retains %d live subscribers, want %d", liveN, liveCount)
 		}
@@ -126,21 +127,6 @@ func runSharedParentCancellation(b *testing.B, n int) {
 	b.ReportMetric(float64(after.HeapAlloc)-float64(before.HeapAlloc), "retained-B")
 }
 
-// subscriberStats reports how many subscriber slots are live and how many
-// slots the topic's slice still holds, including detached ones awaiting
-// compaction.
-func subscriberStats[T any](t *Topic[T]) (live int, slots int) {
-	t.subs.WithLock(func(subs *[]*sub[T]) {
-		slots = len(*subs)
-		for _, s := range *subs {
-			if s.ch != nil {
-				live++
-			}
-		}
-	})
-	return live, slots
-}
-
 type churnShape struct {
 	live       []<-chan int
 	n          int
@@ -155,13 +141,13 @@ type churnShape struct {
 // then cancel the second context and wait for its channels to close so the
 // next iteration starts clean. It returns the storm wall time, the
 // mid-storm publish time and the full-fanout publish time.
-func churnOnce(b *testing.B, topic *Topic[int], ctx context.Context, shape churnShape) (int64, int64, int64) {
+func churnOnce(b *testing.B, topic *bus.Topic[int], ctx context.Context, shape churnShape) (int64, int64, int64) {
 	stormNanos, stormPublishNanos := runStormRound(b, topic, ctx, shape)
 	fullNanos := runFullRound(b, topic, ctx, shape)
 	return stormNanos, stormPublishNanos, fullNanos
 }
 
-func runStormRound(b *testing.B, topic *Topic[int], ctx context.Context, shape churnShape) (int64, int64) {
+func runStormRound(b *testing.B, topic *bus.Topic[int], ctx context.Context, shape churnShape) (int64, int64) {
 	stormCtx, stormCancel := context.WithCancel(ctx)
 	defer stormCancel()
 	channels := subscribeN(topic, stormCtx, shape.n)
@@ -173,7 +159,7 @@ func runStormRound(b *testing.B, topic *Topic[int], ctx context.Context, shape c
 	return stormNanos, stormPublishNanos
 }
 
-func runFullRound(b *testing.B, topic *Topic[int], ctx context.Context, shape churnShape) int64 {
+func runFullRound(b *testing.B, topic *bus.Topic[int], ctx context.Context, shape churnShape) int64 {
 	fullCtx, fullCancel := context.WithCancel(ctx)
 	defer fullCancel()
 	resubs := subscribeN(topic, fullCtx, shape.n)
@@ -184,7 +170,7 @@ func runFullRound(b *testing.B, topic *Topic[int], ctx context.Context, shape ch
 	return fullNanos
 }
 
-func subscribeN(topic *Topic[int], ctx context.Context, n int) []<-chan int {
+func subscribeN(topic *bus.Topic[int], ctx context.Context, n int) []<-chan int {
 	channels := make([]<-chan int, n)
 	for i := range n {
 		channels[i] = topic.Subscribe(ctx)
@@ -192,7 +178,7 @@ func subscribeN(topic *Topic[int], ctx context.Context, n int) []<-chan int {
 	return channels
 }
 
-func publishTimed(topic *Topic[int], probeCount int) int64 {
+func publishTimed(topic *bus.Topic[int], probeCount int) int64 {
 	start := time.Now()
 	for range probeCount {
 		topic.Publish(7)

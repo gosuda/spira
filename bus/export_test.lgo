@@ -1,0 +1,17 @@
+package bus
+
+// SubscriberSlotsForTest reports how many subscriber slots are live and
+// how many the topic still holds, including detached slots awaiting
+// compaction. It exists so an external benchmark can observe compaction
+// without reading the locked state itself.
+func SubscriberSlotsForTest[T any](t *Topic[T]) (live, slots int) {
+	t.subs.WithLock(func(set *subscriptionSet[T]) {
+		slots = len(set.list)
+		for _, s := range set.list {
+			if s.ch != nil {
+				live++
+			}
+		}
+	})
+	return live, slots
+}
