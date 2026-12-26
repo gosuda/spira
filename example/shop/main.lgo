@@ -204,6 +204,7 @@ func buildRouter(ctx context.Context, p shopParts) (*web.Router, *job.Scheduler,
 	}
 	if p.dev {
 		router.Use(auth.DevHeaders())
+		mountDevIslands(router)
 	} else {
 		router.Use(auth.SecureHeaders())
 		mountAssets(router, p.assets)
@@ -337,6 +338,12 @@ func mountAssets(r *web.Router, assets *asset.Manifest) {
 	})
 	r.Handle("GET", "/islands/", func(ctx *web.Context) (web.Reply, error) {
 		return web.Delegate{To: IslandFiles(files)}, nil
+	})
+}
+
+func mountDevIslands(r *web.Router) {
+	r.Handle("GET", "/islands/", func(ctx *web.Context) (web.Reply, error) {
+		return web.Delegate{To: IslandFiles(http.FileServerFS(os.DirFS("frontend/public")))}, nil
 	})
 }
 
