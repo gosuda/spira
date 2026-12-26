@@ -35,9 +35,14 @@ func Faults() []*fault.Error
 
 - `GET /ops/ready` and `GET /ops/health` MUST build the same check report.
 - The handler MUST run the checks one after another.
+- The handler MUST sort the check names before running any check.
+- The handler MUST bound the whole report with `ReportTimeout`, defaulting to 10 seconds, taken as a child of the request context.
+- A check whose turn comes after that budget is spent MUST be reported as `fail` without being started.
 - Each check MUST receive a child of the request context.
 - That child context MUST end after `CheckTimeout`.
+- A check MUST cooperate with cancellation: the protocol relies on it to end a report whose budget is spent.
 - An omitted `CheckTimeout` MUST be 5 seconds.
+- An omitted ReportTimeout MUST be 10 seconds.
 - A check that returns a nil error MUST have status `ok`.
 - A check that returns an error MUST have status `fail`.
 - The fail member `error` MUST be the constant message of the `ops.check_failed` fault.

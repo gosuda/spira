@@ -1,7 +1,6 @@
 package ops
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -17,10 +16,11 @@ import (
 )
 
 type Options struct {
-	Checks       map[string]func(ctx context.Context) error
-	Info         map[string]string
-	Registry     *meter.Registry
-	CheckTimeout time.Duration = 5 * time.Second
+	Checks        map[string]func(ctx context.Context) error
+	Info          map[string]string
+	Registry      *meter.Registry
+	CheckTimeout  time.Duration = 5 * time.Second
+	ReportTimeout time.Duration = 10 * time.Second
 }
 
 func Mount(r *web.Router, guard web.Stage, o Options) {
@@ -29,6 +29,9 @@ func Mount(r *web.Router, guard web.Stage, o Options) {
 	}
 	if o.CheckTimeout <= 0 {
 		panic("ops: Options.CheckTimeout must be positive")
+	}
+	if o.ReportTimeout <= 0 {
+		panic("ops: Options.ReportTimeout must be positive")
 	}
 	r.Group("/ops", func(g *web.Router) {
 		g.Use(guard)
@@ -46,11 +49,26 @@ func live(ctx *web.Context) (web.Reply, error) {
 }
 
 func checksResponse(ctx *web.Context, o Options) web.Reply {
-	statuses := make([]checkStatus, 0, len(o.Checks))
-	for name, check := range o.Checks {
-		statuses = append(statuses, runCheck(ctx.Ctx(), name, check, o.CheckTimeout))
+	names := make([]string, 0, len(o.Checks))
+	for name := range o.Checks {
+		names = append(names, name)
 	}
-	slices.SortFunc(statuses, func(a checkStatus, b checkStatus) int { return cmp.Compare(a.Name, b.Name) })
+	slices.Sort(names)
+	budget, cancel := context.WithTimeout(ctx.Ctx(), o.ReportTimeout)
+	defer cancel()
+	statuses := make([]checkStatus, 0, len(o.Checks))
+	for _, name := range names {
+		check, ok := o.Checks[name]
+		if !ok {
+			continue
+		}
+		if budget.Err() != nil {
+			wrapped := ErrCheckFailed.Wrap(budget.Err())
+			statuses = append(statuses, checkStatus{Name: name, Status: "fail", Error: fault.Public(wrapped).Message})
+			continue
+		}
+		statuses = append(statuses, runCheck(budget, name, check, o.CheckTimeout))
+	}
 	report := checksReport{Status: "ok", Checks: statuses}
 	for _, st := range statuses {
 		if st.Status != "ok" {

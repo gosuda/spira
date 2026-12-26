@@ -1,0 +1,96 @@
+package ops_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/meter"
+	"github.com/gosuda/spira/ops"
+	"github.com/gosuda/spira/web"
+)
+
+type recorder struct {
+	started sync.Locked[[]string]
+}
+
+func (r *recorder) record(name string) {
+	r.started.WithLock(func(v *[]string) { *v = append(*v, name) })
+}
+
+func (r *recorder) names() []string {
+	var out []string
+	r.started.WithLock(func(v *[]string) { out = append(out, *v...) })
+	return out
+}
+
+func readinessWith(t *testing.T, parent context.Context, checks map[string]func(context.Context) error) *httptest.ResponseRecorder {
+	t.Helper()
+	r := web.NewRouter()
+	ops.Mount(r, tokenGuard(), ops.Options{
+		Checks:        checks,
+		Registry:      meter.NewRegistry(),
+		CheckTimeout: 50 * time.Millisecond,
+	})
+	req := httptest.NewRequest("GET", "/ops/ready", nil).WithContext(parent)
+	req.Header.Set("Authorization", "Bearer "+opsToken)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	return rec
+}
+
+func blocking(r *recorder, name string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		r.record(name)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+}
+
+func passing(r *recorder, name string) func(context.Context) error {
+	return func(context.Context) error {
+		r.record(name)
+		return nil
+	}
+}
+
+func TestReadinessStartsNoCheckAfterItsBudget(t *testing.T) {
+	rec := &recorder{}
+	checks := map[string]func(context.Context) error{
+		"alpha": blocking(rec, "alpha"),
+		"beta":  blocking(rec, "beta"),
+		"gamma": passing(rec, "gamma"),
+		"delta": passing(rec, "delta"),
+	}
+	parent, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	resp := readinessWith(t, parent, checks)
+	if resp.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.Code)
+	}
+	got := rec.names()
+	if len(got) != 1 || got[0] != "alpha" {
+		t.Fatalf("checks started = %d %v, want only the first check starts before the shared deadline", len(got), got)
+	}
+}
+
+func TestReadinessReportsChecksInNameOrder(t *testing.T) {
+	rec := &recorder{}
+	checks := map[string]func(context.Context) error{
+		"zulu":  passing(rec, "zulu"),
+		"alpha": passing(rec, "alpha"),
+		"mike":  passing(rec, "mike"),
+	}
+	resp := readinessWith(t, t.Context(), checks)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.Code)
+	}
+	got := rec.names()
+	if len(got) != 3 || got[0] != "alpha" || got[1] != "mike" || got[2] != "zulu" {
+		t.Fatalf("admission order = %v, want alphabetical", got)
+	}
+}
