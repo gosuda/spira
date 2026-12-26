@@ -1,0 +1,39 @@
+package openai_test
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/gosuda/spira/ai/openai"
+)
+
+func embedRejects(t *testing.T, body string, inputs []string, why string) {
+	t.Helper()
+	rec := &recorder{}
+	srv := rec.serve(t, http.StatusOK, "application/json", body)
+	_, err := testClient(srv).Embed(t.Context(), inputs)
+	if err == nil || !errors.Is(err, openai.ErrProviderError) {
+		t.Fatalf("err = %v, want the provider error for %s", err, why)
+	}
+}
+
+func TestEmbeddingRepeatedIndexIsAnError(t *testing.T) {
+	embedRejects(t, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1,2,3]},{"object":"embedding","index":0,"embedding":[4,5,6]}]}`,
+		[]string{"first", "second"}, "a repeated index")
+}
+
+func TestEmbeddingShortBatchIsAnError(t *testing.T) {
+	embedRejects(t, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1,2,3]}]}`,
+		[]string{"first", "second"}, "a vector count below the input count")
+}
+
+func TestEmbeddingEmptyDimensionIsAnError(t *testing.T) {
+	embedRejects(t, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[]}]}`,
+		[]string{"first"}, "a zero dimension")
+}
+
+func TestEmbeddingInconsistentDimensionIsAnError(t *testing.T) {
+	embedRejects(t, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[1,2,3]},{"object":"embedding","index":1,"embedding":[4,5]}]}`,
+		[]string{"first", "second"}, "a dimension that differs inside the batch")
+}
