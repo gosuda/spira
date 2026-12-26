@@ -458,6 +458,15 @@ func TestEngineCheckReversibleMSSQLSystemNamedForeignKey(t *testing.T) {
 		},
 	}
 	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, renamedExplicit), "0003_fk_named_wrong")
+}
+
+func TestEngineCheckReversibleMSSQLDisabledForeignKeyRebuild(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
 	disabledRebuild := []migrate.Step{
 		{
 			Name: "0001_fk_dis_parent",
