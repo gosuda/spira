@@ -37,6 +37,14 @@ func newBrowser(t *testing.T) *browser {
 	})
 	r.Handle("GET", "/page", render)
 	r.Handle("HEAD", "/page", render)
+	r.Handle("HEAD", "/redirect", func(ex *web.Context) (web.Reply, error) {
+		return protocol.Serve(ex, protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+			if err := protocol.AddFlash(ex, "note", "hi"); err != nil {
+				return nil, err
+			}
+			return web.Redirect{To: "/page"}, nil
+		}})
+	})
 	srv := httptest.NewTLSServer(r)
 	t.Cleanup(srv.Close)
 	jar, err := cookiejar.New(nil)
@@ -151,4 +159,20 @@ func TestHeadIsNotAConsumingVisit(t *testing.T) {
 	b.post()
 	b.runMode("html", nil)
 	b.runMode("json", http.Header{"X-Inertia": {"true"}})
+}
+
+func TestHeadRedirectKeepsThePendingCarry(t *testing.T) {
+	b := newBrowser(t)
+	b.post()
+	header := http.Header{"Accept": {"text/html"}, "Referer": {b.root + "/page"}, "X-Inertia": {"true"}}
+	resp, _ := b.call("HEAD", "/redirect", header)
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("HEAD redirect status = %d, want 303", resp.StatusCode)
+	}
+	_, body := b.call("GET", "/page", header)
+	for _, want := range []string{`"Saved!"`, `"hi"`, `"required"`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("GET after HEAD redirect missing %s: %s", want, body)
+		}
+	}
 }

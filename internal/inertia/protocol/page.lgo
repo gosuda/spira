@@ -195,7 +195,7 @@ func (m *metadata) addOnce(name string, once Once) (string, error) {
 
 func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
 	s := d.state
-	s.load(ex)
+	if ex.Request.Method != http.MethodHead { s.load(ex) }
 	out := &d.out
 	if !d.errors {
 		s.pending.writeErrors(out, s.visit.ErrorBag)

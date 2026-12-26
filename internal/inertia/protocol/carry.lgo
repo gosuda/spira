@@ -52,7 +52,7 @@ func AddFlash[T any](ex *web.Context, key string, value T) error {
 }
 
 func (s *requestState) load(ex *web.Context) {
-	if s.loaded || s.visit.Prefetch || ex.Request.Method == http.MethodHead {
+	if s.loaded || s.visit.Prefetch {
 		return
 	}
 	s.loaded = true
