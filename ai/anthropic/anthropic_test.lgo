@@ -23,7 +23,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/spira/ai"
@@ -1066,7 +1065,7 @@ func TestRedirectOnTheSameOriginKeepsTheKey(t *testing.T) {
 	}
 }
 
-const steppedBackoffCeiling = time.Duration(1 << 50)
+const heldBackoffCeiling = time.Duration(1 << 60)
 
 type invalidRetryTransport struct {
 	calls     *atomic.Int64
@@ -1091,47 +1090,42 @@ func (tr *invalidRetryTransport) RoundTrip(req *http.Request) (*http.Response, e
 	return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(tr.okBody))}, nil
 }
 
-func awaitRetryBackoffPause(calls *atomic.Int64) error {
-	synctest.Wait()
-	if got := calls.Load(); got != 1 {
-		return fmt.Errorf("calls before retry backoff elapsed = %d, want 1", got)
-	}
-	time.Sleep(steppedBackoffCeiling)
-	return nil
-}
-
-func driveSteppedRetry(ctx context.Context, calls *atomic.Int64, call func(context.Context) error) error {
-	go group (ctx) {
-		go call(ctx)
-		go awaitRetryBackoffPause(calls)
-	}
-	return nil
-}
-
-func assertSteppedRetryBackoff(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
+func assertRetryBackoffHoldsAttempt(t *testing.T, okType, okBody string, run func(*anthropic.Client, context.Context) error) {
 	t.Helper()
-	synctest.Test(t, func(t *testing.T) {
-		var calls atomic.Int64
-		tr := &invalidRetryTransport{calls: &calls, failUntil: 1, okType: okType, okBody: okBody}
-		c := &anthropic.Client{
-			BaseURL: "http://anthropic.invalid",
-			Key:     "test-key",
-			HTTP:    &http.Client{Transport: tr},
-			Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 2, Base: steppedBackoffCeiling, Max: steppedBackoffCeiling}},
-		}
-		if err := driveSteppedRetry(t.Context(), &calls, func(ctx context.Context) error { return run(c, ctx) }); err != nil {
-			t.Fatalf("stepped retry: %v", err)
-		}
-		if got := calls.Load(); got != 2 {
-			t.Fatalf("calls = %d, want 2", got)
-		}
-	})
+	var heldCalls atomic.Int64
+	heldClient := &anthropic.Client{
+		BaseURL: "http://anthropic.invalid",
+		Key:     "test-key",
+		HTTP:    &http.Client{Transport: &invalidRetryTransport{calls: &heldCalls, failUntil: 1, okType: okType, okBody: okBody}},
+		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 2, Base: heldBackoffCeiling, Max: heldBackoffCeiling}},
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Millisecond)
+	defer cancel()
+	if err := run(heldClient, ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("held retry err = %v, want context.DeadlineExceeded while waiting in backoff", err)
+	}
+	if got := heldCalls.Load(); got != 1 {
+		t.Fatalf("calls during held backoff = %d, want 1", got)
+	}
+	var okCalls atomic.Int64
+	okClient := &anthropic.Client{
+		BaseURL: "http://anthropic.invalid",
+		Key:     "test-key",
+		HTTP:    &http.Client{Transport: &invalidRetryTransport{calls: &okCalls, failUntil: 2, okType: okType, okBody: okBody}},
+		Policy:  resilience.Policy{Timeout: 5 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 4 * time.Millisecond}},
+	}
+	if err := run(okClient, t.Context()); err != nil {
+		t.Fatalf("recovery after invalid Retry-After: %v", err)
+	}
+	if got := okCalls.Load(); got != 3 {
+		t.Fatalf("calls after recovery = %d, want 3", got)
+	}
 }
 
 func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
 	chatOK := fixture(t, "message-response.json")
 	req := ai.Request{Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []ai.Message{userTurn("hi")}}
-	assertSteppedRetryBackoff(t, "application/json", chatOK, func(c *anthropic.Client, ctx context.Context) error {
+	assertRetryBackoffHoldsAttempt(t, "application/json", chatOK, func(c *anthropic.Client, ctx context.Context) error {
 		reply, err := c.Chat(ctx, req)
 		if err != nil {
 			return err
@@ -1141,7 +1135,7 @@ func TestRetryBackoffDelaysProviderRetries(t *testing.T) {
 		}
 		return nil
 	})
-	assertSteppedRetryBackoff(t, "text/event-stream", bareToolStream, func(c *anthropic.Client, ctx context.Context) error {
+	assertRetryBackoffHoldsAttempt(t, "text/event-stream", bareToolStream, func(c *anthropic.Client, ctx context.Context) error {
 		reply, err := ai.Collect(c.Stream(ctx, req))
 		if err != nil {
 			return err
