@@ -48,6 +48,7 @@ func Supervise(ctx context.Context, steps []Step) error {
 	defer release()
 	for i, s := range steps {
 		if err := s.Start(ctx); err != nil {
+			release()
 			return errors.Join(fmt.Errorf("app: start %s: %w", s.Name, err), stopAll(steps[:i]))
 		}
 	}

@@ -19,10 +19,14 @@ type part struct {
 	startErr  error?
 	stopErr   error?
 	cancelRun context.CancelFunc?
+	runCtx    context.Context?
+	sawRunDone bool
+	sawStopLive bool
 }
 
 func (p *part) Start(ctx context.Context) error {
 	p.log.events = append(p.log.events, "start "+p.name)
+	p.runCtx = ctx
 	if cancel := p.cancelRun; cancel != nil {
 		cancel()
 	}
@@ -31,6 +35,10 @@ func (p *part) Start(ctx context.Context) error {
 
 func (p *part) Stop(ctx context.Context) error {
 	p.log.events = append(p.log.events, "stop "+p.name)
+	if run := p.runCtx; run != nil {
+		p.sawRunDone = run.Err() != nil
+	}
+	p.sawStopLive = ctx.Err() == nil
 	return p.stopErr ?? nil
 }
 
@@ -92,5 +100,28 @@ func TestRunJoinsStopErrors(t *testing.T) {
 	err := app.Run[application](ctx, root)
 	if !errors.Is(err, one) || !errors.Is(err, two) {
 		t.Fatalf("Run error = %v, want both stop errors", err)
+	}
+}
+
+func TestStartFailureEndsTheRunContextBeforeStopping(t *testing.T) {
+	boom := errors.New("boom")
+	log := &recorder{}
+	first := &part{name: "first", log: log}
+	mid := &part{name: "mid", log: log}
+	last := &part{name: "last", log: log, startErr: boom}
+	root := &application{First: first, Mid: mid, Last: last}
+	err := app.Run[application](t.Context(), root)
+	if !errors.Is(err, boom) {
+		t.Fatalf("Run error = %v, want it to wrap boom", err)
+	}
+	if !first.sawRunDone || !mid.sawRunDone {
+		t.Fatalf("run context not done at stop: first=%v mid=%v", first.sawRunDone, mid.sawRunDone)
+	}
+	if !first.sawStopLive || !mid.sawStopLive {
+		t.Fatalf("stop context not live: first=%v mid=%v", first.sawStopLive, mid.sawStopLive)
+	}
+	want := []string{"start first", "start mid", "start last", "stop mid", "stop first"}
+	if got := log.events; len(got) != len(want) {
+		t.Fatalf("events = %v, want %v", got, want)
 	}
 }
