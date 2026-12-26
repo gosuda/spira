@@ -195,17 +195,15 @@ func (c *Memory[K, V]) removeWaiter(k K, ch chan outcome[V]) {
 }
 
 func (c *Memory[K, V]) wait(ctx context.Context, k K, ch chan outcome[V]) (outcome[V], bool) {
-	stop := context.AfterFunc(ctx, func() {
-		c.removeWaiter(k, ch)
-	})
-	defer stop()
 	select {
 	case out := <-ch:
 		if err := ctx.Err(); err != nil {
+			c.removeWaiter(k, ch)
 			return outcome[V]{err: err}, false
 		}
 		return out, out.restart
 	case <-ctx.Done():
+		c.removeWaiter(k, ch)
 		return outcome[V]{err: ctx.Err()}, false
 	}
 }

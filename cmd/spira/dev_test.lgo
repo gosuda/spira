@@ -843,3 +843,118 @@ func TestFrontendLaunchFailureRacingCancelReturnsError(t *testing.T) {
 		t.Fatalf("frontend error = %q, want start prefix", err.Error())
 	}
 }
+
+type unreadableWatchCase struct {
+	cfg      spira.Loop
+	fix      *standin
+	watched  string
+	hidden   string
+	warnPath string
+}
+
+func (c *unreadableWatchCase) run(sctx context.Context, cancel context.CancelFunc, budget time.Duration) error {
+	if err := await(sctx, "first server start", budget, func() bool { return c.fix.count() == 1 }); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.watched, 0o300); err != nil {
+		return err
+	}
+	if err := await(sctx, "incomplete scan warning", budget, func() bool {
+		text := fileText(c.warnPath)
+		return strings.Contains(text, "watch scan incomplete") && strings.Contains(text, c.watched)
+	}); err != nil {
+		return err
+	}
+	if err := settle(sctx, "no false restart while unreadable", c.cfg.Interval, func() bool { return c.fix.count() != 1 }); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.watched, 0o755); err != nil {
+		return err
+	}
+	if err := settle(sctx, "no false restart after unchanged restore", c.cfg.Interval, func() bool { return c.fix.count() != 1 }); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.watched, 0o300); err != nil {
+		return err
+	}
+	if err := os.Remove(c.hidden); err != nil {
+		return err
+	}
+	if err := settle(sctx, "no restart while deletion remains behind unreadable directory", c.cfg.Interval, func() bool { return c.fix.count() != 1 }); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.watched, 0o755); err != nil {
+		return err
+	}
+	if err := await(sctx, "restart once after readable scan observes deletion", budget, func() bool { return c.fix.count() == 2 }); err != nil {
+		return err
+	}
+	cancel()
+	return nil
+}
+
+func requirePermissionEnforcement(t *testing.T, dir string) {
+	t.Helper()
+	probe := filepath.Join(dir, "perm-probe")
+	if err := os.Mkdir(probe, 0o300); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if err := os.Chmod(probe, 0o300); err != nil {
+		t.Fatal(err)
+		return
+	}
+	_, readErr := os.ReadDir(probe)
+	if err := os.Chmod(probe, 0o755); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+		return
+	}
+	if readErr == nil {
+		t.Skip("filesystem permissions do not restrict directory reads")
+	}
+}
+
+func TestWatchUnreadableSubtreeLogsWarningAndDetectsDeletionAfterRestore(t *testing.T) {
+	dir := t.TempDir()
+	requirePermissionEnforcement(t, dir)
+	fix := newStandins(dir)
+	warnPath := filepath.Join(dir, "warn.log")
+	if err := os.WriteFile(filepath.Join(dir, "shop.lgo"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	watched := filepath.Join(dir, "data")
+	if err := os.Mkdir(watched, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(watched, 0o755); err != nil {
+			t.Errorf("restore watched permissions: %v", err)
+		}
+	})
+	hidden := filepath.Join(watched, "hidden.lgo")
+	if err := os.WriteFile(hidden, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logFile, err := os.OpenFile(warnPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := logFile.Close(); err != nil {
+			t.Errorf("close warn log: %v", err)
+		}
+	})
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{})))
+	defer slog.SetDefault(previous)
+	cfg := spira.Loop{ServerCmd: fix.serverCmd, FrontendCmd: fix.frontendCmd, Root: dir, Interval: 20 * time.Millisecond}
+	c := &unreadableWatchCase{cfg: cfg, fix: fix, watched: watched, hidden: hidden, warnPath: warnPath}
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := driveWatch(ctx, cfg, func(sctx context.Context) error { return c.run(sctx, cancel, backstop(t)) }); err != nil {
+		t.Fatalf("watch loop: %v", err)
+	}
+}

@@ -335,3 +335,17 @@ func TestEngineCheckReversibleMSSQLIndexCreationOrder(t *testing.T) {
 		return
 	}
 }
+
+func TestEngineCheckReversibleMSSQLUnnamedUniqueRegroup(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	steps := []migrate.Step{
+		{Name: "0001_uq_base", Up: "CREATE TABLE rev_uq_regroup (a BIGINT, b BIGINT, c BIGINT, d BIGINT, UNIQUE (a, b), UNIQUE (c, d))", Down: "DROP TABLE rev_uq_regroup"},
+		{Name: "0002_uq_regroup", Up: "ALTER TABLE rev_uq_regroup ADD note NVARCHAR(40) NULL", Down: "EXEC('DROP TABLE rev_uq_regroup; CREATE TABLE rev_uq_regroup (a BIGINT, b BIGINT, c BIGINT, d BIGINT, UNIQUE (a, d), UNIQUE (c, b))')"},
+	}
+	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, steps), "0002_uq_regroup")
+}
