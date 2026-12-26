@@ -91,6 +91,32 @@ func (e fixedEmbed) Embed(ctx context.Context, texts const []string) ([][]float3
 	return out, nil
 }
 
+type mapEmbed struct {
+	vectors map[string][]float32
+}
+
+func (e mapEmbed) Embed(ctx context.Context, texts const []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, text := range texts {
+		vector, ok := e.vectors[text]
+		if !ok {
+			return nil, fmt.Errorf("rag_test: no vector for %s", text)
+		}
+		out[i] = vector
+	}
+	return out, nil
+}
+
+type shortBatchEmbed struct{}
+
+func (shortBatchEmbed) Embed(ctx context.Context, texts const []string) ([][]float32, error) {
+	count := len(texts)
+	if count > 0 {
+		count--
+	}
+	return make([][]float32, count), nil
+}
+
 func add(t *testing.T, store *rag.Memory, docs ...rag.Document) {
 	t.Helper()
 	if err := store.Add(t.Context(), docs); err != nil {
@@ -272,7 +298,7 @@ func TestMemoryAddRefusesBadDocuments(t *testing.T) {
 		{"mixed dimensions", []rag.Document{{ID: "d1", Text: "good"}, {ID: "d2", Text: "two"}}, "dimensions"},
 	}
 	for _, c := range cases {
-		err := newStore(t, vectors).Add(t.Context(), c.docs)
+		err := (&rag.Memory{Embed: mapEmbed{vectors: vectors}}).Add(t.Context(), c.docs)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: Add error = %v, want one with %q", c.name, err, c.want)
 		}
@@ -344,7 +370,7 @@ func TestMemoryGivesTheErrorOfTheEmbedder(t *testing.T) {
 }
 
 func TestMemoryRefusesAnEmbedderThatGivesTooFewVectors(t *testing.T) {
-	store := serve(t, &provider{vectors: map[string][]float32{"a": {1, 0}, "b": {0, 1}}, omitted: 1})
+	store := &rag.Memory{Embed: shortBatchEmbed{}}
 
 	err := store.Add(t.Context(), []rag.Document{{ID: "d1", Text: "a"}, {ID: "d2", Text: "b"}})
 

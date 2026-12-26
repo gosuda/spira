@@ -54,17 +54,12 @@ func TestSQLiteDistinctNonASCIIColumns(t *testing.T) {
 		return
 	}
 	_, err = orm.InSession[int](ctx, pool, func(s *orm.Session) (int, error) {
-		row, gerr := orm.Get[sqliteNonASCIICaseItem, itemID](ctx, s, tbl, 1)
-		if gerr != nil {
-			return 0, gerr
-		}
+		row := orm.Get[sqliteNonASCIICaseItem, itemID](ctx, s, tbl, 1)?
 		if row == nil {
-			t.Fatal("missing row 1")
-			return 0, nil
+			return 0, errors.New("missing row 1")
 		}
 		if row.Upper != "capital" || row.Lower != "small" {
-			t.Fatalf("loaded row = %+v, want Upper=capital Lower=small", row)
-			return 0, nil
+			return 0, errors.New("unexpected non-ASCII column values")
 		}
 		row.Lower = "small-updated"
 		return 0, nil

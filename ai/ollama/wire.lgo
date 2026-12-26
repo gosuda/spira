@@ -67,3 +67,12 @@ type embedResponse struct {
 	Embeddings [][]float32 `json:"embeddings"`
 	Error      string      `json:"error"`
 }
+
+type envelope interface {
+	providerError() string
+}
+
+func (r chatResponse) providerError() string { return r.Error }
+
+func (r embedResponse) providerError() string { return r.Error }
+
