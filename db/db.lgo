@@ -129,8 +129,8 @@ func resolvePoolOptions(d Dialect, dsn string, opts []PoolOptions) (PoolOptions,
 	merged := firstSetPoolOptions(opts)
 	memMode := classifySQLiteMemory(d, dsn)
 	if memMode == sqliteMemoryPrivate {
-		if merged.MaxOpenConns > 1 {
-			return PoolOptions{}, errors.New("db: private SQLite memory database requires MaxOpenConns <= 1; use cache=shared for multi-connection pools")
+		if merged.MaxOpenConns > 1 || merged.MaxOpenConns < 0 {
+			return PoolOptions{}, errors.New("db: private SQLite memory database requires MaxOpenConns of 0 or 1; use cache=shared for multi-connection pools")
 		}
 		if merged.MaxOpenConns == 0 {
 			merged.MaxOpenConns = 1

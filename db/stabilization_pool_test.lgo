@@ -15,8 +15,10 @@ import (
 func TestPrivateMemoryDefaultsToSingleConnection(t *testing.T) {
 	for _, dsn := range []string{":memory:", "file::memory:", "file:priv_mem?mode=memory"} {
 		t.Run(dsn, func(t *testing.T) {
-			if _, err := db.Open("sqlite", dsn, db.PoolOptions{MaxOpenConns: 2}); err == nil {
-				t.Fatalf("Open(%q, MaxOpenConns=2) succeeded; want rejection", dsn)
+			for _, badMax := range []int{2, -1} {
+				if _, err := db.Open("sqlite", dsn, db.PoolOptions{MaxOpenConns: badMax}); err == nil {
+					t.Fatalf("Open(%q, MaxOpenConns=%d) succeeded; want rejection", dsn, badMax)
+				}
 			}
 			pool := openRawPool(t, dsn)
 			if got := pool.Stats().MaxOpenConnections; got != 1 {
