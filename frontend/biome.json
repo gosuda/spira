@@ -36,7 +36,8 @@
 			"!**/dist",
 			"!**/*.svelte",
 			"!test/fixtures/wasm/wasm_exec.js",
-			"!test/fixtures/wasm/*.mjs"
+			"!test/fixtures/wasm/*.mjs",
+			"!public/islands/**"
 		]
 	}
 }
