@@ -4,6 +4,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	"logos/rt"
 
 	"github.com/gosuda/spira/ai"
 )
@@ -75,5 +78,53 @@ func TestToolOfRootNamedStringSliceRejectsNullItems(t *testing.T) {
 	}
 	if res != "" || !ran {
 		t.Fatalf("root explicit empty string result = %q ran %t", res, ran)
+	}
+}
+
+func TestToolOfRootStructBackedOptionLeaf(t *testing.T) {
+	var seen rt.Option[string]
+	tool := ai.ToolOf[rt.Option[string]]("note", "decode optional root string", func(_ context.Context, in rt.Option[string]) (string, error) {
+		seen = in
+		return in.Value, nil
+	})
+	if tool.Schema != `{"type":"string"}` {
+		t.Fatalf("schema = %s, want string schema", tool.Schema)
+	}
+	out, err := tool.Call(context.Background(), `"hello"`)
+	if err != nil {
+		t.Fatalf("string argument failed: %v", err)
+		return
+	}
+	if out != "hello" || !seen.Present || seen.Value != "hello" {
+		t.Fatalf("seen = %+v out = %q, want present hello", seen, out)
+	}
+	if _, err := tool.Call(context.Background(), `null`); err != nil {
+		t.Fatalf("null option argument failed: %v", err)
+		return
+	}
+	if seen.Present {
+		t.Fatalf("null option seen = %+v, want absent", seen)
+	}
+}
+
+func TestToolOfRootTimeLeaf(t *testing.T) {
+	var seen time.Time
+	tool := ai.ToolOf[time.Time]("at", "decode root timestamp", func(_ context.Context, in time.Time) (string, error) {
+		seen = in
+		return in.UTC().Format(time.RFC3339), nil
+	})
+	if tool.Schema != `{"type":"string","format":"date-time"}` {
+		t.Fatalf("schema = %s, want date-time string schema", tool.Schema)
+	}
+	out, err := tool.Call(context.Background(), `"2026-12-26T15:04:05Z"`)
+	if err != nil {
+		t.Fatalf("timestamp argument failed: %v", err)
+		return
+	}
+	if out != "2026-12-26T15:04:05Z" || seen.UTC().Year() != 2026 {
+		t.Fatalf("seen = %v out = %q, want 2026-12-26T15:04:05Z", seen, out)
+	}
+	if _, err := tool.Call(context.Background(), `{}`); err == nil {
+		t.Fatal("object argument for root time.Time succeeded; want rejection")
 	}
 }

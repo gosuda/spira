@@ -194,6 +194,8 @@ func BindAbsentOption(dst any) bool
 func BindAbsentMore(dst any) bool
 func BindingTag(tags FieldTags) (string, string)
 func RouteSchema[In any]() schema.Schema
+func RouteFieldSchema[F any](dst *(F), source string) (schema.Schema, bool)
+func WrapOptionalFieldSchema[T any](ptr any) (schema.Schema, bool)
 
 type Key[T any] struct {
 	// unexported fields

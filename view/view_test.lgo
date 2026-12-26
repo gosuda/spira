@@ -641,7 +641,6 @@ func TestResolverPanic(t *testing.T) {
 	}
 }
 
-
 func receiveStarted(started chan struct{}) bool {
 	select {
 	case <-started:
@@ -649,6 +648,49 @@ func receiveStarted(started chan struct{}) bool {
 	case <-time.After(5 * time.Second):
 		return false
 	}
+}
+
+type canceledSlotOutcome struct {
+	renderErr  error
+	allStarted bool
+}
+
+func releaseAfterEightStart(cancel context.CancelFunc, started chan struct{}, release chan struct{}) bool {
+	defer close(release)
+	defer cancel()
+	for range 8 {
+		if !receiveStarted(started) {
+			return false
+		}
+	}
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	return true
+}
+
+func runCanceledSlotRender(ctx context.Context, slots view.Group, started chan struct{}, release chan struct{}) (canceledSlotOutcome, error) {
+	renderCtx, cancel := context.WithCancel(ctx)
+	var state sync.Locked[canceledSlotOutcome]
+	go group (ctx) {
+		go {
+			var out bytes.Buffer
+			err := view.Render(renderCtx, &out, slots)
+			state.WithLock(func(s *canceledSlotOutcome) {
+				s.renderErr = err
+			})
+		}
+		go {
+			ok := releaseAfterEightStart(cancel, started, release)
+			state.WithLock(func(s *canceledSlotOutcome) {
+				s.allStarted = ok
+			})
+		}
+	}
+	var got canceledSlotOutcome
+	state.WithLock(func(s *canceledSlotOutcome) {
+		got = *s
+	})
+	return got, nil
 }
 
 func TestCanceledSlotRenderReportsCancellation(t *testing.T) {
@@ -669,24 +711,17 @@ func TestCanceledSlotRenderReportsCancellation(t *testing.T) {
 			},
 		})
 	}
-	renderCtx, cancel := context.WithCancel(t.Context())
-	g, _ := rt.NewGroup(t.Context(), 1)
-	g.Go(func(ctx context.Context) error {
-		var out bytes.Buffer
-		return view.Render(renderCtx, &out, slots)
-	})
-	for range 8 {
-		if !receiveStarted(started) {
-			cancel()
-			t.Fatal("the first eight slot resolvers did not start")
-		}
+	got, groupErr := runCanceledSlotRender(t.Context(), slots, started, release)
+	if groupErr != nil {
+		t.Fatalf("slot render group: %v", groupErr)
+		return
 	}
-	cancel()
-	time.AfterFunc(100*time.Millisecond, func() {
-		close(release)
-	})
-	if err := g.Wait(); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Render error = %v, want context cancellation while one slot is unstarted", err)
+	if !got.allStarted {
+		t.Fatal("the first eight slot resolvers did not start")
+		return
+	}
+	if !errors.Is(got.renderErr, context.Canceled) {
+		t.Fatalf("Render error = %v, want context cancellation while one slot is unstarted", got.renderErr)
 	}
 }
 
@@ -836,7 +871,7 @@ func tableRowLater() *view.Later {
 func TestLaterInsideTableStructureIsRejected(t *testing.T) {
 	for _, parent := range []string{"table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "TABLE", "TBody", "Select"} {
 		var b bytes.Buffer
-			err := view.Render(t.Context(), &b, view.El(parent, tableRowLater()))
+		err := view.Render(t.Context(), &b, view.El(parent, tableRowLater()))
 		if err == nil {
 			t.Fatalf("Later inside <%s> rendered without error", parent)
 			return
@@ -966,10 +1001,10 @@ func TestCheckSlotsFindsABannedParentWithoutResolving(t *testing.T) {
 	}
 	var islandFallback view.Node = view.Table(later)
 	banned := map[string]view.Node{
-		"tr":     view.Div(view.Table(view.Tr(later))),
-		"tbody":  view.Tbody(view.Group{Nodes: []view.Node{later}}),
-		"thead":  view.Div(&view.Later{Fallback: view.El("thead", later), Resolve: later.Resolve}),
-		"table":  &view.Island{Entry: "x", Fallback: islandFallback},
+		"tr":    view.Div(view.Table(view.Tr(later))),
+		"tbody": view.Tbody(view.Group{Nodes: []view.Node{later}}),
+		"thead": view.Div(&view.Later{Fallback: view.El("thead", later), Resolve: later.Resolve}),
+		"table": &view.Island{Entry: "x", Fallback: islandFallback},
 	}
 	for parent, n := range banned {
 		err := view.CheckSlots(n)

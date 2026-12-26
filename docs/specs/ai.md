@@ -151,6 +151,9 @@ func (n narrowing) Chat(ctx context.Context, req Request) (Reply, error)
 func (n narrowing) Stream(ctx context.Context, req Request) iter.Seq2[Chunk, error]
 func ToolOf[In any](name string, description string, call func(ctx context.Context, in In) (string, error)) Tool
 func ToolFromSchema[In any](name string, description string, call func(ctx context.Context, in In) (string, error), s schema.Schema) Tool
+func DecodeToolInput[In any](name string, arguments string) (In, error)
+func DecodeToolStructRoot[In any](name string, trimmed string, canon jsontext.Value) (In, error)
+func RejectRootNullItems[In any](v jsontext.Value) error
 func ToolSchemaText(s schema.Schema) string
 type ToolFieldContext struct {
 	Raw  map[string]jsontext.Value
@@ -159,9 +162,12 @@ type ToolFieldContext struct {
 func DecodeToolFields[T any](dst *(T), ctx ToolFieldContext) error
 func DecodeToolField[F any](dst *(F), tag string, name string, ctx ToolFieldContext) error
 func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error
+func FillToolLeaf(dst any, v jsontext.Value) (bool, error)
+func RecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error
 func FillToolValue(dst any, v jsontext.Value) (bool, error)
 func FillToolOption(dst any, v jsontext.Value) (bool, error)
 func RecodeToolValue(dst any, v jsontext.Value) error
+func RejectNullArrayItems(v jsontext.Value) error
 func CanonicalIntegralNumbers(v jsontext.Value) jsontext.Value
 var ErrConfirmationRequired = fault.New("ai.confirmation_required", fault.Unprocessable, "Tool calls wait for a decision.")
 var ErrToolLimitExceeded = fault.New("ai.tool_limit_exceeded", fault.Unprocessable, "The tool call limit was exceeded.")
@@ -478,4 +484,4 @@ func Structured[T any](text string) (T, error)
 
 ## Stabilization contracts (#92)
 
-- `ai.ToolOf` decodes `[][]byte` fields as literal UTF-8 byte strings (without base64 decoding) and supports named slices of `string` (`~[]string`), matching `schema.Of`.
+- `ai.ToolOf` decodes `[][]byte` fields as literal UTF-8 byte strings (without base64 decoding), supports named slices of `string` (`~[]string`), and routes recognized root leaf types (`time.Time`, `time.Duration`, `[]byte`, slices, and `rt.Option`) through leaf decoding before falling back to object decoding, matching `schema.Of`.

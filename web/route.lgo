@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"logos/rt"
+
 	"github.com/gosuda/spira/schema"
 )
 
@@ -83,23 +85,21 @@ func RouteSchema[In any]() schema.Schema {
 
 func RouteFieldSchema[F any](dst *(F), source string) (schema.Schema, bool) {
 	const if comptime.IsStruct[F]() {
-		if source == "body" && BindJSONEmptyStructOption[F](dst) {
-			return RouteOptionValueSchema[F](dst)
+		const for _, f := range comptime.Fields[F]() {
+			const if f.Name == "Value" {
+				const if comptime.TypeOf[F]() == comptime.TypeOf[rt.Option[f.Type]]() {
+					if source == "body" {
+						return WrapOptionalFieldSchema[f.Type](any(&dst.[f]))
+					}
+				}
+			}
 		}
 	}
 	return schema.FieldOf[F](any(dst))
 }
 
-func RouteOptionValueSchema[F any](dst *(F)) (schema.Schema, bool) {
-	var inner schema.Schema
-	ok := false
-	const if comptime.IsStruct[F]() {
-		const for _, f := range comptime.Fields[F]() {
-			const if f.Name == "Value" {
-				inner, ok = schema.FieldOf[f.Type](any(&dst.[f]))
-			}
-		}
-	}
+func WrapOptionalFieldSchema[T any](ptr any) (schema.Schema, bool) {
+	inner, ok := schema.FieldOf[T](ptr)
 	if !ok {
 		return nil, false
 	}
