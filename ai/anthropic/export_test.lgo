@@ -23,5 +23,12 @@ func IsStall(err error) bool {
 }
 
 func RetryBackoffForTest(r resilience.Retry, retries int) time.Duration {
-	return retryBackoff(r, retries)
+	c := r.Base
+	for range retries {
+		if c > r.Max/2 {
+			return r.Max
+		}
+		c *= 2
+	}
+	return min(c, r.Max)
 }

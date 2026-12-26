@@ -15,22 +15,42 @@ import (
 )
 
 func ToolOf[In any](name string, description string, call func(ctx context.Context, in In) (string, error)) Tool {
-	return ToolFromSchema[In](name, description, call, schema.Of[In]())
+	const if comptime.IsStruct[In]() {
+		return ToolFromSchema[In](name, description, call, schema.Of[In]())
+	} else {
+		return ToolFromSchema[In](name, description, call, schema.Of[In]())
+	}
 }
 
 func ToolFromSchema[In any](name string, description string, call func(ctx context.Context, in In) (string, error), s schema.Schema) Tool {
-	return Tool{
-		Name:        name,
-		Description: description,
-		Schema:      ToolSchemaText(s),
-		Typed:       true,
-		Call: func(ctx context.Context, arguments string) (string, error) {
-			in, err := DecodeToolInput[In](name, arguments)
-			if err != nil {
-				return "", err
-			}
-			return call(ctx, in)
-		},
+	const if comptime.IsStruct[In]() {
+		return Tool{
+			Name:        name,
+			Description: description,
+			Schema:      ToolSchemaText(s),
+			Typed:       true,
+			Call: func(ctx context.Context, arguments string) (string, error) {
+				in, err := DecodeToolInput[In](name, arguments)
+				if err != nil {
+					return "", err
+				}
+				return call(ctx, in)
+			},
+		}
+	} else {
+		return Tool{
+			Name:        name,
+			Description: description,
+			Schema:      ToolSchemaText(s),
+			Typed:       true,
+			Call: func(ctx context.Context, arguments string) (string, error) {
+				in, err := DecodeToolInput[In](name, arguments)
+				if err != nil {
+					return "", err
+				}
+				return call(ctx, in)
+			},
+		}
 	}
 }
 
@@ -72,8 +92,10 @@ func DecodeToolStructRoot[In any](name string, trimmed string, canon jsontext.Va
 		return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: want an object: %w", name, err))
 	}
 	var in In
-	if err := DecodeToolFields[In](&in, ToolFieldContext{Raw: raw, Path: ""}); err != nil {
-		return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+	const if comptime.IsStruct[In]() {
+		if err := DecodeToolFields[In](&in, ToolFieldContext{Raw: raw, Path: ""}); err != nil {
+			return zero, ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+		}
 	}
 	return in, nil
 }
@@ -140,7 +162,11 @@ func DecodeToolField[F any](dst *(F), tag string, name string, ctx ToolFieldCont
 		}
 		return fmt.Errorf("null in field %q", at)
 	}
-	return DecodeToolFieldValue[F](dst, v, at)
+	const if comptime.IsStruct[F]() {
+		return DecodeToolFieldValue[F](dst, v, at)
+	} else {
+		return DecodeToolFieldValue[F](dst, v, at)
+	}
 }
 
 func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {

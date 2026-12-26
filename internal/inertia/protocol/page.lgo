@@ -195,7 +195,7 @@ func (m *metadata) addOnce(name string, once Once) (string, error) {
 
 func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
 	s := d.state
-	s.load(ex)
+	if ex.Request.Method != http.MethodHead { s.load(ex) }
 	out := &d.out
 	if !d.errors {
 		s.pending.writeErrors(out, s.visit.ErrorBag)
@@ -214,7 +214,7 @@ func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
 		shell.Status = http.StatusOK
 	}
 	if s.visit.Inertia {
-		s.rendered = !isHead(ex)
+		s.rendered = true
 		ex.ResponseHeader().Set("X-Inertia", "true")
 		return web.Raw{ContentType: "application/json", Status: shell.Status, Bytes: out.Bytes()}, nil
 	}
@@ -227,6 +227,6 @@ func Close(ex *web.Context, d *Doc, shell Shell) (web.Reply, error) {
 	if err := view.Render(d.ctx, &html, shell.Layout(ex, d.component, mount)); err != nil {
 		return nil, ErrEncode.Wrap(fmt.Errorf("inertia: render layout: %w", err))
 	}
-	s.rendered = !isHead(ex)
+	s.rendered = true
 	return web.Raw{ContentType: "text/html; charset=utf-8", Status: shell.Status, Bytes: html.Bytes()}, nil
 }

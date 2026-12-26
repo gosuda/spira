@@ -228,7 +228,6 @@ func yieldLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk
 	for chunk, err := range handleLine(text, indexer, done) {
 		yield chunk, err
 		if err != nil {
-			*done = true
 			return
 		}
 	}
@@ -237,6 +236,7 @@ func yieldLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk
 func handleLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk, error] {
 	var resp chatResponse
 	if err := json.Unmarshal(text, &resp); err != nil {
+		*done = true
 		yield ai.Chunk{}, ErrProviderStreamCut.Wrap(fmt.Errorf("decode stream line: %w", err))
 		return
 	}
