@@ -8,13 +8,22 @@ type CorpusRequest =
 	| { kind: "slot-id"; id: string }
 	| { kind: "island-when"; when: string }
 	| { kind: "island-props"; props: string }
+	| {
+			kind: "slot-nested-install";
+			parentId: string;
+			childId: string;
+			parentFallback: string;
+			childFallback: string;
+			childReady: string;
+			controlText: string;
+	  }
 	| { kind: "sse-event-name" }
 	| { kind: "sse-field" };
 
 type CorpusLine = {
 	name: string;
 	request: CorpusRequest;
-	response: { valid?: boolean; accepted?: boolean };
+	response: { valid?: boolean; accepted?: boolean; installed?: boolean };
 	reject: boolean;
 };
 
@@ -41,6 +50,25 @@ function parseCorpusRequest(value: unknown): CorpusRequest {
 	}
 	if (kind === "island-props" && typeof value.props === "string") {
 		return { kind, props: value.props };
+	}
+	if (
+		kind === "slot-nested-install" &&
+		typeof value.parent_id === "string" &&
+		typeof value.child_id === "string" &&
+		typeof value.parent_fallback === "string" &&
+		typeof value.child_fallback === "string" &&
+		typeof value.child_ready === "string" &&
+		typeof value.control_text === "string"
+	) {
+		return {
+			kind,
+			parentId: value.parent_id,
+			childId: value.child_id,
+			parentFallback: value.parent_fallback,
+			childFallback: value.child_fallback,
+			childReady: value.child_ready,
+			controlText: value.control_text,
+		};
 	}
 	if (kind === "sse-event-name" || kind === "sse-field") {
 		return { kind };
@@ -77,6 +105,14 @@ function parseCorpusLine(value: unknown, index: number): CorpusLine {
 			);
 		}
 		response.accepted = value.response.accepted;
+	}
+	if (value.response.installed !== undefined) {
+		if (typeof value.response.installed !== "boolean") {
+			throw new Error(
+				`wire corpus line ${index + 1}: response.installed is not a boolean`,
+			);
+		}
+		response.installed = value.response.installed;
 	}
 	return {
 		name: value.name,
@@ -118,7 +154,8 @@ function isOwned(line: CorpusLine): line is OwnedLine {
 	return (
 		line.request.kind === "slot-id" ||
 		line.request.kind === "island-when" ||
-		line.request.kind === "island-props"
+		line.request.kind === "island-props" ||
+		line.request.kind === "slot-nested-install"
 	);
 }
 
@@ -141,6 +178,7 @@ const REQUIRED_CORPUS_CASES = [
 	"island-props-array",
 	"island-props-string",
 	"island-props-empty",
+	"slot-nested-child-first",
 ] as const;
 
 const loader = vi.fn(() => Promise.resolve({ default: reactFixture }));
@@ -211,6 +249,12 @@ describe("wire corpus", () => {
 				case "island-props":
 					await checkProps(line.request.props, line.response.accepted ?? false);
 					return;
+				case "slot-nested-install":
+					await checkSlotNestedInstall(
+						line.request,
+						line.response.installed ?? false,
+					);
+					return;
 			}
 		},
 	);
@@ -269,6 +313,82 @@ async function checkSlotId(id: string, expectedValid: boolean): Promise<void> {
 		expect(other.querySelector("em")).toBeNull();
 		expect(other.querySelector("p")?.textContent).toBe("untouched");
 	}
+}
+
+type SlotNestedInstallRequest = Extract<
+	CorpusRequest,
+	{ kind: "slot-nested-install" }
+>;
+
+async function checkSlotNestedInstall(
+	request: SlotNestedInstallRequest,
+	expectedInstalled: boolean,
+): Promise<void> {
+	expect(expectedInstalled).toBe(true);
+	expect(request.parentId).toMatch(/^s[0-9a-f]{16}-[0-9]+$/);
+	expect(request.childId).toMatch(/^s[0-9a-f]{16}-[0-9]+$/);
+	expect(request.parentId.endsWith("-0")).toBe(true);
+	expect(request.childId.endsWith("-1")).toBe(true);
+	expect(request.parentId.slice(1, request.parentId.lastIndexOf("-"))).toBe(
+		request.childId.slice(1, request.childId.lastIndexOf("-")),
+	);
+	const texts = [
+		request.parentFallback,
+		request.childFallback,
+		request.childReady,
+		request.controlText,
+	];
+	expect(new Set(texts).size).toBe(texts.length);
+	for (const text of texts) {
+		expect(text).not.toBe("");
+	}
+
+	document.body.innerHTML = "";
+	const root = document.createElement("div");
+	document.body.append(root);
+	const outer = document.createElement("spira-slot");
+	outer.setAttribute("id", request.parentId);
+	outer.textContent = request.parentFallback;
+	root.append(outer);
+
+	installSlotMover(root);
+
+	const childTemplate = document.createElement("template");
+	childTemplate.setAttribute("data-spira-slot", request.childId);
+	childTemplate.content.append(document.createTextNode(request.childReady));
+	root.append(childTemplate);
+
+	await settle();
+	expect(childTemplate.isConnected).toBe(true);
+	expect(outer.textContent).toBe(request.parentFallback);
+	expect(root.querySelector("template")).not.toBeNull();
+
+	const inner = document.createElement("spira-slot");
+	inner.setAttribute("id", request.childId);
+	inner.textContent = request.childFallback;
+	const control = document.createElement("span");
+	control.textContent = request.controlText;
+	expect(control.getAttribute("id")).toBeNull();
+	const parentTemplate = document.createElement("template");
+	parentTemplate.setAttribute("data-spira-slot", request.parentId);
+	parentTemplate.content.append(inner, control);
+	root.append(parentTemplate);
+
+	await vi.waitFor(() => {
+		expect(childTemplate.isConnected).toBe(false);
+		expect(parentTemplate.isConnected).toBe(false);
+		expect(inner.textContent).toBe(request.childReady);
+	});
+	expect(root.querySelectorAll("template[data-spira-slot]")).toHaveLength(0);
+	expect(outer.getAttribute("id")).toBe(request.parentId);
+	expect(inner.parentNode).toBe(outer);
+	expect(inner.getAttribute("id")).toBe(request.childId);
+	expect(inner.textContent).toBe(request.childReady);
+	expect(control.parentNode).toBe(outer);
+	expect(control.textContent).toBe(request.controlText);
+	expect(outer.textContent).not.toContain(request.parentFallback);
+	expect(outer.textContent).not.toContain(request.childFallback);
+	root.remove();
 }
 
 async function checkWhen(

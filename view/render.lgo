@@ -344,7 +344,7 @@ func (r *slotRun) failSlot(lw *lockedWriter, id string, err error) {
 func writeNode(w io.Writer, p Part, q *slotQueue, parent string) error {
 	switch v := p.(type) {
 	case Element:
-		return writeElement(w, v, q)
+		return writeElement(w, v, q, parent)
 	case Text:
 		return writeEscaped(w, v.S)
 	case Trusted:
@@ -352,7 +352,7 @@ func writeNode(w io.Writer, p Part, q *slotQueue, parent string) error {
 	case Group:
 		return writeGroup(w, v, q, parent)
 	case *Island:
-		return writeIsland(w, v, q)
+		return writeIsland(w, v, q, parent)
 	case *Later:
 		return writeSlot(w, v, q, parent)
 	case Attribute:
@@ -363,14 +363,14 @@ func writeNode(w io.Writer, p Part, q *slotQueue, parent string) error {
 	return nil
 }
 
-func writeElement(w io.Writer, e Element, q *slotQueue) error {
+func writeElement(w io.Writer, e Element, q *slotQueue, parent string) error {
 	if isVoid(e.tag) {
 		return writeOpen(w, e)
 	}
 	if err := writeOpen(w, e); err != nil {
 		return err
 	}
-	if err := writeChildren(w, e.parts, q, e.tag); err != nil {
+	if err := writeChildren(w, e.parts, q, slotChildParent(parent, e.tag)); err != nil {
 		return err
 	}
 	return writeRaw(w, "</"+e.tag+">")
@@ -437,7 +437,7 @@ func writeGroup(w io.Writer, g Group, q *slotQueue, parent string) error {
 	return nil
 }
 
-func writeIsland(w io.Writer, i *Island, q *slotQueue) error {
+func writeIsland(w io.Writer, i *Island, q *slotQueue, parent string) error {
 	if !validWhen(i.When) {
 		return fmt.Errorf("view: island %q: when %q is not load, visible or idle", i.Entry, i.When)
 	}
@@ -449,7 +449,7 @@ func writeIsland(w io.Writer, i *Island, q *slotQueue) error {
 		return err
 	}
 	if fb := i.Fallback; fb != nil {
-		if err := writeNode(w, fb, q, "spira-island"); err != nil {
+		if err := writeNode(w, fb, q, slotChildParent(parent, "spira-island")); err != nil {
 			return err
 		}
 	}
@@ -490,6 +490,13 @@ func writeIslandOpen(w io.Writer, i *Island, props []byte) error {
 		return err
 	}
 	return writeRaw(w, `">`)
+}
+
+func slotChildParent(parent string, tag string) string {
+	if rawTextParent(parent) {
+		return parent
+	}
+	return tag
 }
 
 func parentForbidsSlot(parent string) bool {
@@ -536,12 +543,12 @@ func CheckSlots(n Node) error {
 func slotPlacement(p Part, parent string) error {
 	switch v := p.(type) {
 	case Element:
-		return elementSlots(v)
+		return elementSlots(v, parent)
 	case Group:
 		return groupSlots(v, parent)
 	case *Island:
 		if fb := v.Fallback; fb != nil {
-			return slotPlacement(fb, "spira-island")
+			return slotPlacement(fb, slotChildParent(parent, "spira-island"))
 		}
 	case *Later:
 		if parentForbidsSlot(parent) {
@@ -556,12 +563,12 @@ func slotPlacement(p Part, parent string) error {
 	return nil
 }
 
-func elementSlots(e Element) error {
+func elementSlots(e Element, parent string) error {
 	if isVoid(e.tag) {
 		return nil
 	}
 	for _, p := range e.parts {
-		slotPlacement(p, e.tag)?
+		slotPlacement(p, slotChildParent(parent, e.tag))?
 	}
 	return nil
 }

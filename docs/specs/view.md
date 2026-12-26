@@ -130,6 +130,8 @@ area base br col embed hr img input link meta param source track wbr
 - `Render` MUST write the fallback inside `<spira-slot id="...">`.
 - After the root, `Render` MUST flush when `w` is an `http.Flusher`.
 - `Render` MUST run slot resolvers in one group with limit 8.
+- `Render` MUST NOT run more than eight slot resolvers at once.
+- A published child slot MUST start without waiting for an unrelated blocked sibling resolver, and only after the template of its parent slot is written and flushed.
 - A `Later` found inside a resolved node MUST join that same queue.
 - That `Later` MUST join only after the template of the resolved node is written.
 - When a resolved node fails to render, a `Later` inside that node MUST NOT run.
@@ -139,6 +141,7 @@ area base br col embed hr img input link meta param source track wbr
 - A resolver error MUST still write `<template data-spira-slot="ID"><spira-error></spira-error></template>`.
 - `Render` MUST return the joined slot errors after every queued slot is written.
 - A `Later` inside `table`, `thead`, `tbody`, `tfoot`, `tr`, `colgroup` or `select` MUST be an error.
+- A `Later` inside `textarea`, `title`, `script` or `style` MUST be an error, including through a group, an island fallback, a nested element or a fallback, in any letter case.
 - That parent name MUST match in any letter case.
 - `CheckSlots` MUST return that error for a `Later` in the given tree.
 - `CheckSlots` MUST also inspect each fallback.
@@ -179,6 +182,10 @@ area base br col embed hr img input link meta param source track wbr
 - `TestSlotNestedPublishOnSuccess` proves that a resolved node publishes its nested slots and the written template ids equal the queued slot ids.
 - `TestSlotTemplateWriteFailureSuppressesNested` proves that a failed template write publishes no nested slot.
 - `TestCheckSlotsFindsABannedParentWithoutResolving` proves `CheckSlots` through an element, a group, a fallback and an island.
+- `TestPublishedChildStartsWhileSiblingWaits` proves a published child starts after its parent template is written and flushed while a sibling resolver stays blocked.
+- `TestSlotResolverPeakIsEight`, `TestSlotTemplateWriteFailureSuppressesNestedAndKeepsSibling` and `TestResolverErrorsJoinBesideSuccess` prove the eight-resolver cap, suppression on a failed parent write with the sibling kept, and joined resolver errors beside a success. `TestCanceledSlotRenderReportsCancellation` proves cancellation is reported while a slot is unstarted.
+- `TestLaterInIslandFallbackInsideRawTextIsRejected`, `TestLaterNestedDeeperInsideRawTextIsRejected` and `TestSlotNestedInRawTextResultNeverRuns` prove raw-text placements through an island fallback, a nested element and a resolved result run no resolver.
+- `TestWholeDeferredTextareaRenders` proves ordinary text in a textarea and a whole deferred textarea render.
 
 ## Not in scope
 
@@ -187,5 +194,5 @@ area base br col embed hr img input link meta param source track wbr
 
 ## Stabilization contracts (#90)
 
-- `parentForbidsSlot` rejects deferred slots under raw/escapable text elements `textarea`, `title`, `script`, and `style` (case-insensitively) during both preflight (`CheckSlots`) and `Render`.
-- Slot resolution uses a streaming `go group` coordinator capped at 8 active resolvers so ready child slots begin immediately after their parent writes without waiting on unrelated siblings.
+- `parentForbidsSlot` rejects deferred slots under raw/escapable text elements `textarea`, `title`, `script`, and `style` (case-insensitively) during both preflight (`CheckSlots`) and `Render`, including through groups, island fallbacks and nested elements.
+- Slot resolution uses a streaming `go group` coordinator capped at 8 active resolvers so ready child slots begin immediately after their parent template is written and flushed without waiting on unrelated siblings.

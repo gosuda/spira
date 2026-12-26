@@ -352,15 +352,22 @@ func TestIslandPropsMustBeObject(t *testing.T) {
 }
 
 type corpusRequest struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	When  string `json:"when"`
-	Props string `json:"props"`
+	Kind           string `json:"kind"`
+	ID             string `json:"id"`
+	When           string `json:"when"`
+	Props          string `json:"props"`
+	ParentID       string `json:"parent_id"`
+	ChildID        string `json:"child_id"`
+	ParentFallback string `json:"parent_fallback"`
+	ChildFallback  string `json:"child_fallback"`
+	ChildReady     string `json:"child_ready"`
+	ControlText    string `json:"control_text"`
 }
 
 type corpusResponse struct {
-	Valid    bool `json:"valid"`
-	Accepted bool `json:"accepted"`
+	Valid     bool `json:"valid"`
+	Accepted  bool `json:"accepted"`
+	Installed bool `json:"installed"`
 }
 
 type corpusLine struct {
@@ -419,11 +426,12 @@ var requiredCorpusCases = []string{
 	"island-props-array",
 	"island-props-string",
 	"island-props-empty",
+	"slot-nested-child-first",
 }
 
 func ownedCorpusKind(kind string) bool {
 	switch kind {
-	case "slot-id", "island-when", "island-props":
+	case "slot-id", "island-when", "island-props", "slot-nested-install":
 		return true
 	}
 	return false
@@ -478,6 +486,8 @@ func checkCorpusLine(t *testing.T, line corpusLine) {
 		checkCorpusWhen(t, line)
 	case "island-props":
 		checkCorpusProps(t, line)
+	case "slot-nested-install":
+		checkCorpusSlotNestedInstall(t, line)
 	case "sse-event-name", "sse-field":
 	default:
 		t.Fatalf("%s: unknown corpus kind %q", line.Name, line.Request.Kind)
@@ -519,6 +529,55 @@ func checkCorpusProps(t *testing.T, line corpusLine) {
 	}
 	if line.Response.Accepted != !rejected {
 		t.Fatalf("%s: response.accepted=%v conflicts with rejected=%v", line.Name, line.Response.Accepted, rejected)
+	}
+}
+
+func checkCorpusSlotNestedInstall(t *testing.T, line corpusLine) {
+	req := line.Request
+	if line.Reject || !line.Response.Installed {
+		t.Fatalf("%s: nested installation case must install without reject, got reject=%v installed=%v", line.Name, line.Reject, line.Response.Installed)
+	}
+	if !slotIDPatternRe.MatchString(req.ParentID) || !slotIDPatternRe.MatchString(req.ChildID) {
+		t.Fatalf("%s: parent id %q and child id %q must match the slot id form", line.Name, req.ParentID, req.ChildID)
+	}
+	if !strings.HasSuffix(req.ParentID, "-0") || !strings.HasSuffix(req.ChildID, "-1") {
+		t.Fatalf("%s: parent id %q must be issued first (-0) and child id %q second (-1)", line.Name, req.ParentID, req.ChildID)
+	}
+	parentNonce := req.ParentID[1:strings.LastIndex(req.ParentID, "-")]
+	childNonce := req.ChildID[1:strings.LastIndex(req.ChildID, "-")]
+	if parentNonce != childNonce {
+		t.Fatalf("%s: parent id %q and child id %q must share one nonce", line.Name, req.ParentID, req.ChildID)
+	}
+	texts := map[string]bool{}
+	for _, text := range []string{req.ParentFallback, req.ChildFallback, req.ChildReady, req.ControlText} {
+		if text == "" || (texts[text] ?? false) {
+			t.Fatalf("%s: nested installation texts must be non-empty and distinct, got %q", line.Name, text)
+		}
+		texts[text] = true
+	}
+	child := &view.Later{Fallback: view.T(req.ChildFallback), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.T(req.ChildReady), nil
+	}}
+	parent := &view.Later{Fallback: view.T(req.ParentFallback), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.Group{Nodes: []view.Node{child, view.Span(view.T(req.ControlText))}}, nil
+	}}
+	var b bytes.Buffer
+	if err := view.Render(t.Context(), &b, view.Div(parent)); err != nil {
+		t.Fatalf("%s: Render: %v", line.Name, err)
+	}
+	out := b.String()
+	open := orderedSlotIDs(out)
+	if len(open) != 2 || !strings.HasSuffix(open[0], "-0") || !strings.HasSuffix(open[1], "-1") {
+		t.Fatalf("%s: issued slot ids %v, want the parent (-0) then the nested child (-1)", line.Name, open)
+	}
+	if written := idSet(slotWrittenRe, out); !maps.Equal(idSet(slotOpenRe, out), written) {
+		t.Fatalf("%s: written slot ids %v do not equal issued slot ids %v", line.Name, keysOf(written), keysOf(idSet(slotOpenRe, out)))
+	}
+	issuedNonce := open[0][1:strings.LastIndex(open[0], "-")]
+	normalized := strings.ReplaceAll(out, "s"+issuedNonce+"-", "s"+parentNonce+"-")
+	expected := fmt.Sprintf(`<div><spira-slot id="%s">%s</spira-slot></div><template data-spira-slot="%s"><spira-slot id="%s">%s</spira-slot><span>%s</span></template><template data-spira-slot="%s">%s</template>`, req.ParentID, req.ParentFallback, req.ParentID, req.ChildID, req.ChildFallback, req.ControlText, req.ChildID, req.ChildReady)
+	if normalized != expected {
+		t.Fatalf("%s: normalized Render output %q, want %q", line.Name, normalized, expected)
 	}
 }
 
@@ -1129,5 +1188,138 @@ func TestCheckSlotsRejectsRawTextWithoutResolving(t *testing.T) {
 			t.Fatalf("CheckSlots of Later inside <%s> resolved the Later", parent)
 			return
 		}
+	}
+}
+
+func TestLaterInIslandFallbackInsideRawTextIsRejected(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		resolved := false
+		later := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+			resolved = true
+			return view.T("row"), nil
+		}}
+		shapes := []struct {
+			name string
+			node view.Node
+		}{
+			{name: "island fallback", node: view.El(parent, &view.Island{Entry: "x", When: "load", Fallback: later})},
+			{name: "island fallback nested element", node: view.El(parent, &view.Island{Entry: "x", When: "load", Fallback: view.El("div", later)})},
+		}
+		for _, shape := range shapes {
+			var b bytes.Buffer
+			err := view.Render(t.Context(), &b, shape.node)
+			if err == nil || !strings.Contains(err.Error(), "parses its content as text") || !strings.Contains(err.Error(), parent) {
+				t.Fatalf("Later in %s inside <%s>: Render error = %v, want the raw-text rejection naming %s", shape.name, parent, err, parent)
+				return
+			}
+			if err := view.CheckSlots(shape.node); err == nil || !strings.Contains(err.Error(), "parses its content as text") {
+				t.Fatalf("CheckSlots of a Later in %s inside <%s>: error %v, want the raw-text rejection", shape.name, parent, err)
+				return
+			}
+			if resolved {
+				t.Fatalf("the Later in %s inside <%s> resolved despite the error", shape.name, parent)
+				return
+			}
+		}
+	}
+}
+
+func TestLaterNestedDeeperInsideRawTextIsRejected(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		resolved := false
+		later := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+			resolved = true
+			return view.T("row"), nil
+		}}
+		shapes := []struct {
+			name string
+			node view.Node
+		}{
+			{name: "nested element", node: view.El(parent, view.El("div", later))},
+			{name: "nested element island fallback", node: view.El(parent, view.El("div", &view.Island{Entry: "x", When: "load", Fallback: later}))},
+		}
+		for _, shape := range shapes {
+			var b bytes.Buffer
+			err := view.Render(t.Context(), &b, shape.node)
+			if err == nil || !strings.Contains(err.Error(), "parses its content as text") || !strings.Contains(err.Error(), parent) {
+				t.Fatalf("Later in %s inside <%s>: Render error = %v, want the raw-text rejection naming %s", shape.name, parent, err, parent)
+				return
+			}
+			if err := view.CheckSlots(shape.node); err == nil || !strings.Contains(err.Error(), "parses its content as text") {
+				t.Fatalf("CheckSlots of a Later in %s inside <%s>: error %v, want the raw-text rejection", shape.name, parent, err)
+				return
+			}
+			if resolved {
+				t.Fatalf("the Later in %s inside <%s> resolved despite the error", shape.name, parent)
+				return
+			}
+		}
+	}
+}
+
+func TestSlotNestedInRawTextResultNeverRuns(t *testing.T) {
+	shapes := []struct {
+		name string
+		build func(inner *view.Later) view.Node
+	}{
+		{name: "textarea", build: func(inner *view.Later) view.Node { return view.El("textarea", inner) }},
+		{name: "island-in-textarea", build: func(inner *view.Later) view.Node {
+			return view.El("textarea", &view.Island{Entry: "x", When: "load", Fallback: inner})
+		}},
+		{name: "nested-in-textarea", build: func(inner *view.Later) view.Node { return view.El("textarea", view.El("div", inner)) }},
+		{name: "island-in-nested-textarea", build: func(inner *view.Later) view.Node {
+			return view.El("textarea", view.El("div", &view.Island{Entry: "x", When: "load", Fallback: inner}))
+		}},
+		{name: "nested-island-fallback-in-textarea", build: func(inner *view.Later) view.Node {
+			return view.El("textarea", &view.Island{Entry: "x", When: "load", Fallback: view.El("div", inner)})
+		}},
+	}
+	for _, shape := range shapes {
+		innerRan := &eventLog{}
+		inner := &view.Later{Fallback: view.T("if"), Resolve: func(ctx context.Context) (view.Node, error) {
+			innerRan.add("ran")
+			return view.T("inner"), nil
+		}}
+		outer := &view.Later{Fallback: view.T("of"), Resolve: func(ctx context.Context) (view.Node, error) {
+			return shape.build(inner), nil
+		}}
+		var b bytes.Buffer
+		err := view.Render(t.Context(), &b, view.Div(outer))
+		if err == nil || !strings.Contains(err.Error(), "parses its content as text") {
+			t.Fatalf("%s: Render error = %v, want the raw-text rejection", shape.name, err)
+			return
+		}
+		if len(innerRan.snapshot()) != 0 {
+			t.Fatalf("%s: the nested resolver ran although its result placed it inside raw text", shape.name)
+			return
+		}
+		if got := strings.Count(b.String(), "data-spira-slot="); got != 1 {
+			t.Fatalf("%s: output %q holds %d slot templates, want only the failed parent", shape.name, b.String(), got)
+			return
+		}
+	}
+}
+
+func TestWholeDeferredTextareaRenders(t *testing.T) {
+	if out := renderNode(t, view.El("textarea", view.T("plain"))); !strings.Contains(out, "<textarea>plain</textarea>") {
+		t.Fatalf("ordinary text inside textarea rendered %q", out)
+		return
+	}
+	whole := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.El("textarea", view.T("deferred")), nil
+	}}
+	if out := renderNode(t, view.Div(whole)); !strings.Contains(out, "<textarea>deferred</textarea>") {
+		t.Fatalf("a whole deferred textarea rendered %q", out)
+	}
+	allowedLater := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+		return view.T("ready"), nil
+	}}
+	allowedSurrounding := view.Div(&view.Island{Entry: "x", When: "load", Fallback: view.El("div", allowedLater)})
+	if err := view.CheckSlots(allowedSurrounding); err != nil {
+		t.Fatalf("CheckSlots of a Later in an island fallback inside a div: %v, want preflight to allow a non-raw-text surrounding element", err)
+		return
+	}
+	if out := renderNode(t, allowedSurrounding); !strings.Contains(out, "ready") || !strings.Contains(out, "spira-island") {
+		t.Fatalf("a Later in an island fallback inside a div rendered %q, want ready inside an island", out)
 	}
 }

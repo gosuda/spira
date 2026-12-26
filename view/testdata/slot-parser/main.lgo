@@ -1,0 +1,130 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/gosuda/spira/view"
+)
+
+type slotCase struct {
+	name string
+	node view.Node
+}
+
+func later(fallback string, node view.Node) *view.Later {
+	return &view.Later{
+		Fallback: view.T(fallback),
+		Resolve: func(ctx context.Context) (view.Node, error) {
+			return node, nil
+		},
+	}
+}
+
+func cases() []slotCase {
+	return []slotCase{
+		{
+			name: "text",
+			node: view.Html(
+				view.Head(
+					view.Title(view.T("ordinary title text")),
+					view.El("style", view.T("body { margin: 0; }")),
+					view.Script(view.T("var ordinaryScriptText = 1;")),
+				),
+				view.Body(
+					view.Textarea(
+						view.Attr("id", "plain-textarea"),
+						view.T("ordinary textarea text"),
+					),
+				),
+			),
+		},
+		{
+			name: "root",
+			node: later(
+				"root waiting",
+				view.Span(view.Attr("id", "root-ready"), view.T("root ready")),
+			),
+		},
+		{
+			name: "div",
+			node: view.Div(
+				view.Attr("id", "div-case"),
+				later(
+					"div waiting",
+					view.P(view.Attr("id", "div-ready"), view.T("div ready")),
+				),
+			),
+		},
+		{
+			name: "table-cell",
+			node: view.Table(
+				view.Tbody(
+					view.Tr(
+						view.Td(
+							later(
+								"cell waiting",
+								view.Span(
+									view.Attr("id", "cell-ready"),
+									view.T("cell ready"),
+								),
+							),
+						),
+					),
+				),
+			),
+		},
+		{
+			name: "textarea",
+			node: view.Form(
+				view.Attr("id", "textarea-case"),
+				later(
+					"textarea waiting",
+					view.Textarea(
+						view.Attr("id", "deferred-textarea"),
+						view.T("deferred textarea ready"),
+					),
+				),
+			),
+		},
+	}
+}
+
+func renderCase(ctx context.Context, dir string, c slotCase) error {
+	var buf bytes.Buffer
+	if err := view.Render(ctx, &buf, c.node); err != nil {
+		return fmt.Errorf("render %s: %w", c.name, err)
+	}
+	path := filepath.Join(dir, c.name+".html")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", c.name, err)
+	}
+	return nil
+}
+
+func run(ctx context.Context) error {
+	if len(os.Args) != 2 {
+		return errors.New("usage: slot-parser <output-dir>")
+	}
+	dir := os.Args[1]
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	for _, c := range cases() {
+		if err := renderCase(ctx, dir, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func main() {
+	if err := run(context.Background()); err != nil {
+		fmt.Fprintln(os.Stderr, "slot-parser:", err)
+		os.Exit(1)
+	}
+}

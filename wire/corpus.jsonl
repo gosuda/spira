@@ -20,3 +20,4 @@
 {"name":"sse-field-event","request":{"kind":"sse-field","field":"event"},"response":{"emitted":true},"reject":false}
 {"name":"sse-field-data","request":{"kind":"sse-field","field":"data"},"response":{"emitted":true},"reject":false}
 {"name":"sse-field-heartbeat","request":{"kind":"sse-field","field":":"},"response":{"emitted":true},"reject":false}
+{"name":"slot-nested-child-first","request":{"kind":"slot-nested-install","parent_id":"s0123456789abcdef-0","child_id":"s0123456789abcdef-1","parent_fallback":"parent fallback","child_fallback":"child fallback","child_ready":"child ready","control_text":"parent ready"},"response":{"installed":true},"reject":false}
