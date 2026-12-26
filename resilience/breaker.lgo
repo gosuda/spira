@@ -90,6 +90,24 @@ func (b *Breaker) release(tk ticket) {
 	})
 }
 
+func (b *Breaker) valid(tk ticket) bool {
+	result := false
+	b.circuit.WithLock(c => {
+		if tk.epoch != c.epoch {
+			return
+		}
+		switch c.phase {
+		case closed:
+			result = true
+		case halfOpen:
+			result = tk.probe && tk.seq == c.probeID && c.probing
+		case open:
+			result = false
+		}
+	})
+	return result
+}
+
 func (b *Breaker) record(tk ticket, succeeded bool) {
 	now := (b.Now ?? time.Now)()
 	window := max(b.Window, 1)

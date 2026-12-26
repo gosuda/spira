@@ -95,24 +95,31 @@ func beforeAttempt(ctx context.Context, p Policy, tk ticket) error {
 	if p.BeforeAttempt == nil {
 		return nil
 	}
+	held := true
+	defer func() {
+		if held {
+			release(p, tk)
+		}
+	}()
 	if err := p.BeforeAttempt(ctx); err != nil {
-		release(p, tk)
 		return err
 	}
+	held = false
 	return nil
 }
 
 func attempt[T any](ctx context.Context, p Policy, tk ticket, call func(ctx context.Context) (T, error)) (T, error) {
 	var zero T
 	breaker := p.Breaker
-	bounded, cancel := context.WithTimeout(ctx, p.Timeout)
-	defer cancel()
 	settled := false
 	defer func() {
 		if b := breaker; b != nil && !settled {
 			b.record(tk, false)
 		}
 	}()
+	if breaker != nil && !breaker.valid(tk) { settled = true; return zero, ErrCircuitOpen.Err() }
+	bounded, cancel := context.WithTimeout(ctx, p.Timeout)
+	defer cancel()
 	value, callErr := call(bounded)
 	settled = true
 	if callErr != nil {
