@@ -784,7 +784,7 @@ func tableRowLater() *view.Later {
 }
 
 func TestLaterInsideTableStructureIsRejected(t *testing.T) {
-	for _, parent := range []string{"table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "TABLE", "TBody", "Select"} {
+	for _, parent := range []string{"table", "thead", "tbody", "tfoot", "tr", "colgroup", "select", "TABLE", "TBody", "Select", "textarea", "title", "script", "style", "TextArea", "TITLE"} {
 		var b bytes.Buffer
 			err := view.Render(t.Context(), &b, view.El(parent, tableRowLater()))
 		if err == nil {
@@ -798,6 +798,26 @@ func TestLaterInsideTableStructureIsRejected(t *testing.T) {
 		}
 		if strings.Contains(b.String(), "spira-slot") {
 			t.Fatalf("Later inside <%s> wrote a slot element despite the error", parent)
+			return
+		}
+	}
+}
+
+func TestLaterInsideTextContextDoesNotResolve(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		resolved := false
+		later := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+			resolved = true
+			return view.T("row"), nil
+		}}
+		var b bytes.Buffer
+		err := view.Render(t.Context(), &b, view.El(parent, later))
+		if err == nil {
+			t.Fatalf("Later inside <%s> rendered without error", parent)
+			return
+		}
+		if resolved {
+			t.Fatalf("Later inside <%s> resolved despite the error", parent)
 			return
 		}
 	}
@@ -970,6 +990,58 @@ func TestLaterInsideAllowedParentsRenders(t *testing.T) {
 		}
 		if !strings.Contains(out, "<td>row</td>") {
 			t.Fatalf("allowed root %d never wrote the resolved row: %q", i, out)
+			return
+		}
+	}
+}
+
+func TestLaterInGroupOrFallbackInsideRawTextIsRejected(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		shapes := []struct {
+			name string
+			node view.Node
+		}{
+			{name: "group", node: view.El(parent, view.Group{Nodes: []view.Node{tableRowLater()}})},
+			{name: "fallback", node: view.El("div", &view.Later{Fallback: view.El(parent, tableRowLater()), Resolve: func(context.Context) (view.Node, error) { return view.T("x"), nil }})},
+		}
+		for _, shape := range shapes {
+			var b bytes.Buffer
+			err := view.Render(t.Context(), &b, shape.node)
+			if err == nil {
+				t.Fatalf("Later in %s inside <%s> rendered without error", shape.name, parent)
+				return
+			}
+			if !strings.Contains(err.Error(), parent) {
+				t.Fatalf("Later in %s inside <%s>: error %q, want it to contain %q", shape.name, parent, err.Error(), parent)
+				return
+			}
+			if shape.name == "group" && strings.Contains(b.String(), "spira-slot") {
+				t.Fatalf("Later in %s inside <%s> wrote a slot element despite the error: %q", shape.name, parent, b.String())
+				return
+			}
+		}
+	}
+}
+
+func TestCheckSlotsRejectsRawTextWithoutResolving(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		resolved := false
+		later := &view.Later{Fallback: view.T("loading"), Resolve: func(ctx context.Context) (view.Node, error) {
+			resolved = true
+			return view.T("row"), nil
+		}}
+		node := view.El(parent, later)
+		err := view.CheckSlots(node)
+		if err == nil {
+			t.Fatalf("CheckSlots of Later inside <%s> returned no error", parent)
+			return
+		}
+		if !strings.Contains(err.Error(), parent) {
+			t.Fatalf("CheckSlots of Later inside <%s>: error %q, want it to contain %q", parent, err.Error(), parent)
+			return
+		}
+		if resolved {
+			t.Fatalf("CheckSlots of Later inside <%s> resolved the Later", parent)
 			return
 		}
 	}
