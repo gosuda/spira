@@ -1,0 +1,7 @@
+package resilience
+
+import "time"
+
+func Backoff(r Retry, retries int) time.Duration {
+	return backoff(r, retries)
+}

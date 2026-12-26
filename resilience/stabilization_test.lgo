@@ -35,3 +35,19 @@ func TestBreakerWindowShrinkResetsAndTrips(t *testing.T) {
 		t.Fatalf("after shrinking 4->2 and 2 failures, got %v, want ErrCircuitOpen", err)
 	}
 }
+
+func TestRetryBackoffProgression(t *testing.T) {
+	cfg := resilience.Retry{Base: 5 * time.Millisecond, Max: 40 * time.Millisecond}
+	want := []time.Duration{
+		5 * time.Millisecond,
+		10 * time.Millisecond,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		40 * time.Millisecond,
+	}
+	for retries, expected := range want {
+		if got := resilience.Backoff(cfg, retries); got != expected {
+			t.Fatalf("Backoff(%d) = %v, want %v", retries, got, expected)
+		}
+	}
+}
