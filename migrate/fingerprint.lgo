@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -12,10 +13,23 @@ import (
 	"github.com/gosuda/spira/db"
 )
 
+type fingerprintKind uint8
+
+const (
+	fingerprintPlain fingerprintKind = iota
+	fingerprintMSSQLIndexes
+	fingerprintMSSQLForeignKeys
+)
+
+type fingerprintPlan struct {
+	kind  fingerprintKind
+	query string
+}
+
 func fingerprint(ctx context.Context, p *db.Pool) (string, error) {
 	var parts []string
-	for _, query := range fingerprintQueries(p.Dialect()) {
-		lines, err := fingerprintRows(ctx, p, query)
+	for _, plan := range fingerprintPlans(p.Dialect()) {
+		lines, err := fingerprintPlanRows(ctx, p, plan)
 		if err != nil {
 			return "", err
 		}
@@ -25,7 +39,22 @@ func fingerprint(ctx context.Context, p *db.Pool) (string, error) {
 	return strings.Join(parts, "\n"), nil
 }
 
-func fingerprintRows(ctx context.Context, p *db.Pool, query string) ([]string, error) {
+func fingerprintPlanRows(ctx context.Context, p *db.Pool, plan fingerprintPlan) ([]string, error) {
+	raw, err := queryRawRows(ctx, p, plan.query)
+	if err != nil {
+		return nil, err
+	}
+	switch plan.kind {
+	case fingerprintMSSQLIndexes:
+		return groupMSSQLIndexRows(raw)
+	case fingerprintMSSQLForeignKeys:
+		return groupMSSQLForeignKeyRows(raw)
+	default:
+		return formatPlainRows(raw), nil
+	}
+}
+
+func queryRawRows(ctx context.Context, p *db.Pool, query string) ([][]sql.NullString, error) {
 	rows, err := p.QueryContext(ctx, query)
 	if err != nil {
 		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint: %w", err))
@@ -34,19 +63,19 @@ func fingerprintRows(ctx context.Context, p *db.Pool, query string) ([]string, e
 		return nil, ErrUnavailable.Wrap(errors.New("migrate: fingerprint: no rows"))
 	}
 	defer rows.Close()?
-	var parts []string
+	var out [][]sql.NullString
 	var scanner fingerprintScanner
 	for rows.Next() {
-		line, err := scanner.scan(rows)
+		vals, err := scanner.scanValues(rows)
 		if err != nil {
 			return nil, err
 		}
-		parts = append(parts, line)
+		out = append(out, vals)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint: %w", err))
 	}
-	return parts, nil
+	return out, nil
 }
 
 type fingerprintScanner struct {
@@ -54,10 +83,10 @@ type fingerprintScanner struct {
 	ptrs []any
 }
 
-func (s *fingerprintScanner) scan(rows *sql.Rows) (string, error) {
+func (s *fingerprintScanner) scanValues(rows *sql.Rows) ([]sql.NullString, error) {
 	cols, err := rows.Columns()
 	if err != nil {
-		return "", ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint columns: %w", err))
+		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint columns: %w", err))
 	}
 	if len(s.vals) != len(cols) {
 		s.vals = make([]sql.NullString, len(cols))
@@ -67,10 +96,22 @@ func (s *fingerprintScanner) scan(rows *sql.Rows) (string, error) {
 		}
 	}
 	if err := rows.Scan(s.ptrs...); err != nil {
-		return "", ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint scan: %w", err))
+		return nil, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint scan: %w", err))
 	}
+	return slices.Clone(s.vals), nil
+}
+
+func formatPlainRows(raw [][]sql.NullString) []string {
+	out := make([]string, 0, len(raw))
+	for _, row := range raw {
+		out = append(out, formatNullStrings(row))
+	}
+	return out
+}
+
+func formatNullStrings(vals []sql.NullString) string {
 	var b strings.Builder
-	for i, v := range s.vals {
+	for i, v := range vals {
 		if i > 0 {
 			b.WriteByte('|')
 		}
@@ -80,33 +121,285 @@ func (s *fingerprintScanner) scan(rows *sql.Rows) (string, error) {
 			b.WriteString("<null>")
 		}
 	}
-	return b.String(), nil
+	return b.String()
+}
+
+func formatQuotedStrings(vals []string) string {
+	var b strings.Builder
+	for i, v := range vals {
+		if i > 0 {
+			b.WriteByte('|')
+		}
+		b.WriteString(strconv.Quote(v))
+	}
+	return b.String()
+}
+
+type mssqlIndexKey struct {
+	objectID string
+	indexID  string
+}
+
+type mssqlIndexColumn struct {
+	keyOrdinal    int64
+	indexColumnID int64
+	included      bool
+	descending    string
+	name          string
+}
+
+type mssqlIndexGroup struct {
+	tableName          string
+	normName           string
+	typeDesc           string
+	isUnique           string
+	isPrimaryKey       string
+	isUniqueConstraint string
+	filterDef          string
+	keys               []mssqlIndexColumn
+	includes           []mssqlIndexColumn
+}
+
+func groupMSSQLIndexRows(raw [][]sql.NullString) ([]string, error) {
+	groups := make(map[mssqlIndexKey]*mssqlIndexGroup)
+	var order []mssqlIndexKey
+	for _, row := range raw {
+		if err := addMSSQLIndexRow(groups, &order, row); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]string, 0, len(order))
+	for _, k := range order {
+		out = append(out, formatMSSQLIndexGroup(groups[k]))
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func addMSSQLIndexRow(groups map[mssqlIndexKey]*mssqlIndexGroup, order *[]mssqlIndexKey, row []sql.NullString) error {
+	if len(row) != 15 {
+		return ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql index columns = %d, want 15", len(row)))
+	}
+	keyOrd, err := parseMSSQLInt(row[10], "key_ordinal")
+	if err != nil {
+		return err
+	}
+	idxColID, err := parseMSSQLInt(row[11], "index_column_id")
+	if err != nil {
+		return err
+	}
+	k := mssqlIndexKey{objectID: row[0].String, indexID: row[1].String}
+	g, ok := groups[k]
+	if !ok {
+		g = &mssqlIndexGroup{
+			tableName:          row[2].String,
+			normName:           mssqlNormalizedName(row[3].String, row[4].String),
+			typeDesc:           row[5].String,
+			isUnique:           row[6].String,
+			isPrimaryKey:       row[7].String,
+			isUniqueConstraint: row[8].String,
+			filterDef:          row[9].String,
+		}
+		groups[k] = g
+		*order = append(*order, k)
+	}
+	col := mssqlIndexColumn{
+		keyOrdinal:    keyOrd,
+		indexColumnID: idxColID,
+		included:      row[12].String == "1",
+		descending:    row[13].String,
+		name:          row[14].String,
+	}
+	if col.included {
+		g.includes = append(g.includes, col)
+	} else {
+		g.keys = append(g.keys, col)
+	}
+	return nil
+}
+
+func formatMSSQLIndexGroup(g *mssqlIndexGroup) string {
+	slices.SortFunc(g.keys, compareMSSQLKeyColumn)
+	slices.SortFunc(g.includes, compareMSSQLIncludeColumn)
+	keyParts := make([]string, 0, len(g.keys))
+	for _, col := range g.keys {
+		keyParts = append(keyParts, strconv.FormatInt(col.keyOrdinal, 10)+":"+col.descending+":"+strconv.Quote(col.name))
+	}
+	incParts := make([]string, 0, len(g.includes))
+	for _, col := range g.includes {
+		incParts = append(incParts, col.descending+":"+strconv.Quote(col.name))
+	}
+	return formatQuotedStrings([]string{
+		"idx",
+		g.tableName,
+		g.normName,
+		g.typeDesc,
+		g.isUnique,
+		g.isPrimaryKey,
+		g.isUniqueConstraint,
+		strings.Join(keyParts, ","),
+		strings.Join(incParts, ","),
+		g.filterDef,
+	})
+}
+
+func compareMSSQLKeyColumn(a mssqlIndexColumn, b mssqlIndexColumn) int {
+	if c := cmp.Compare(a.keyOrdinal, b.keyOrdinal); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.indexColumnID, b.indexColumnID); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.name, b.name)
+}
+
+func compareMSSQLIncludeColumn(a mssqlIndexColumn, b mssqlIndexColumn) int {
+	if c := cmp.Compare(a.name, b.name); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.descending, b.descending)
+}
+
+type mssqlFKColumn struct {
+	ordinal int64
+	parent  string
+	ref     string
+}
+
+type mssqlFKGroup struct {
+	parentTable  string
+	normName     string
+	refSchema    string
+	refTable     string
+	updateAction string
+	deleteAction string
+	cols         []mssqlFKColumn
+}
+
+func groupMSSQLForeignKeyRows(raw [][]sql.NullString) ([]string, error) {
+	groups := make(map[string]*mssqlFKGroup)
+	var order []string
+	for _, row := range raw {
+		if err := addMSSQLForeignKeyRow(groups, &order, row); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]string, 0, len(order))
+	for _, id := range order {
+		out = append(out, formatMSSQLForeignKeyGroup(groups[id]))
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func addMSSQLForeignKeyRow(groups map[string]*mssqlFKGroup, order *[]string, row []sql.NullString) error {
+	if len(row) != 11 {
+		return ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint mssql fk columns = %d, want 11", len(row)))
+	}
+	ord, err := parseMSSQLInt(row[8], "constraint_column_id")
+	if err != nil {
+		return err
+	}
+	id := row[0].String
+	g, ok := groups[id]
+	if !ok {
+		g = &mssqlFKGroup{
+			parentTable:  row[1].String,
+			normName:     mssqlNormalizedName(row[2].String, row[3].String),
+			refSchema:    row[4].String,
+			refTable:     row[5].String,
+			updateAction: row[6].String,
+			deleteAction: row[7].String,
+		}
+		groups[id] = g
+		*order = append(*order, id)
+	}
+	g.cols = append(g.cols, mssqlFKColumn{
+		ordinal: ord,
+		parent:  row[9].String,
+		ref:     row[10].String,
+	})
+	return nil
+}
+
+func formatMSSQLForeignKeyGroup(g *mssqlFKGroup) string {
+	slices.SortFunc(g.cols, compareMSSQLFKColumn)
+	colParts := make([]string, 0, len(g.cols))
+	for _, col := range g.cols {
+		colParts = append(colParts, strconv.FormatInt(col.ordinal, 10)+":"+strconv.Quote(col.parent)+"->"+strconv.Quote(col.ref))
+	}
+	return formatQuotedStrings([]string{
+		"fk",
+		g.parentTable,
+		g.normName,
+		g.refSchema,
+		g.refTable,
+		strings.Join(colParts, ","),
+		g.updateAction,
+		g.deleteAction,
+	})
+}
+
+func compareMSSQLFKColumn(a mssqlFKColumn, b mssqlFKColumn) int {
+	if c := cmp.Compare(a.ordinal, b.ordinal); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.parent, b.parent)
+}
+
+func parseMSSQLInt(v sql.NullString, label string) (int64, error) {
+	n, err := strconv.ParseInt(v.String, 10, 64)
+	if err != nil {
+		return 0, ErrUnavailable.Wrap(fmt.Errorf("migrate: fingerprint %s %q: %w", label, v.String, err))
+	}
+	return n, nil
+}
+
+func mssqlNormalizedName(name string, systemNamed string) string {
+	if systemNamed == "1" {
+		return "sys"
+	}
+	return "usr:" + name
+}
+
+const (
+	mssqlIndexFingerprintQuery = "SELECT CAST(t.object_id AS BIGINT), CAST(i.index_id AS BIGINT), t.name, COALESCE(i.name, ''), CASE WHEN COALESCE(CAST(kc.is_system_named AS INT), 0) = 1 THEN '1' ELSE '0' END, i.type_desc, CAST(i.is_unique AS INT), CAST(i.is_primary_key AS INT), CAST(i.is_unique_constraint AS INT), COALESCE(i.filter_definition, ''), CAST(ic.key_ordinal AS INT), CAST(ic.index_column_id AS INT), CAST(ic.is_included_column AS INT), CAST(ic.is_descending_key AS INT), c.name FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.indexes i ON i.object_id = t.object_id AND i.type > 0 LEFT JOIN sys.key_constraints kc ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id WHERE s.name = SCHEMA_NAME()"
+	mssqlFKFingerprintQuery    = "SELECT CAST(fk.object_id AS BIGINT), pt.name, fk.name, CASE WHEN fk.is_system_named = 1 THEN '1' ELSE '0' END, rs.name, rt.name, fk.update_referential_action_desc, fk.delete_referential_action_desc, CAST(fkc.constraint_column_id AS INT), pc.name, rc.name FROM sys.foreign_key_columns fkc JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id JOIN sys.tables pt ON pt.object_id = fkc.parent_object_id JOIN sys.schemas ps ON ps.schema_id = pt.schema_id JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id JOIN sys.schemas rs ON rs.schema_id = rt.schema_id JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id WHERE ps.name = SCHEMA_NAME()"
+)
+
+func fingerprintPlans(d db.Dialect) []fingerprintPlan {
+	return switch d.(type) {
+	case db.SQLite => []fingerprintPlan{
+		{query: "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'"},
+	}
+	case db.Postgres => []fingerprintPlan{
+		{query: "SELECT 'col', table_name, ordinal_position, column_name, data_type, udt_name, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema()"},
+		{query: "SELECT 'con', tc.table_name, tc.constraint_name, tc.constraint_type, COALESCE(kcu.ordinal_position, 0), COALESCE(kcu.column_name, ''), COALESCE(ccu.table_name, ''), COALESCE(ccu.column_name, ''), COALESCE(rc.update_rule, ''), COALESCE(rc.delete_rule, '') FROM information_schema.table_constraints tc LEFT JOIN information_schema.key_column_usage kcu ON tc.constraint_schema = kcu.constraint_schema AND tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name LEFT JOIN information_schema.constraint_column_usage ccu ON tc.constraint_schema = ccu.constraint_schema AND tc.constraint_name = ccu.constraint_name AND tc.constraint_type = 'FOREIGN KEY' LEFT JOIN information_schema.referential_constraints rc ON tc.constraint_schema = rc.constraint_schema AND tc.constraint_name = rc.constraint_name WHERE tc.table_schema = current_schema() AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')"},
+		{query: "SELECT 'chk', cls.relname, con.conname, pg_get_constraintdef(con.oid) FROM pg_constraint con JOIN pg_class cls ON cls.oid = con.conrelid JOIN pg_namespace ns ON ns.oid = cls.relnamespace WHERE ns.nspname = current_schema() AND con.contype = 'c'"},
+		{query: "SELECT 'idx', t.relname, ix.indisunique, ix.indisprimary, pg_get_indexdef(ix.indexrelid, k.ord::int, true) FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace ns ON ns.oid = t.relnamespace CROSS JOIN LATERAL generate_subscripts(ix.indkey, 1) AS k(ord) WHERE ns.nspname = current_schema() AND t.relkind = 'r'"},
+	}
+	case db.MySQL => []fingerprintPlan{
+		{query: "SELECT 'col', table_name, ordinal_position, column_name, data_type, column_type, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default, extra FROM information_schema.columns WHERE table_schema = database()"},
+		{query: "SELECT 'idx', table_name, index_name, non_unique, seq_in_index, COALESCE(column_name, ''), COALESCE(expression, ''), COALESCE(CAST(sub_part AS CHAR), ''), index_type, CASE WHEN index_name = 'PRIMARY' THEN 'PRIMARY' ELSE 'SECONDARY' END FROM information_schema.statistics WHERE table_schema = database()"},
+		{query: "SELECT 'fk', k.table_name, k.constraint_name, k.ordinal_position, k.column_name, k.referenced_table_name, k.referenced_column_name, COALESCE(rc.update_rule, ''), COALESCE(rc.delete_rule, '') FROM information_schema.key_column_usage k LEFT JOIN information_schema.referential_constraints rc ON rc.constraint_schema = k.constraint_schema AND rc.constraint_name = k.constraint_name AND rc.table_name = k.table_name WHERE k.table_schema = database() AND k.referenced_table_name IS NOT NULL"},
+	}
+	case db.MSSQL => []fingerprintPlan{
+		{query: "SELECT 'col', table_name, ordinal_position, column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default FROM information_schema.columns WHERE table_schema = SCHEMA_NAME()"},
+		{kind: fingerprintMSSQLIndexes, query: mssqlIndexFingerprintQuery},
+		{query: "SELECT 'chk', t.name, cc.definition FROM sys.check_constraints cc JOIN sys.tables t ON t.object_id = cc.parent_object_id JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = SCHEMA_NAME()"},
+		{kind: fingerprintMSSQLForeignKeys, query: mssqlFKFingerprintQuery},
+	}
+	case nil => boomNil[[]fingerprintPlan]()
+	}
 }
 
 func fingerprintQueries(d db.Dialect) []string {
-	return switch d.(type) {
-	case db.SQLite => []string{
-		"SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'",
+	plans := fingerprintPlans(d)
+	out := make([]string, 0, len(plans))
+	for _, plan := range plans {
+		out = append(out, plan.query)
 	}
-	case db.Postgres => []string{
-		"SELECT 'col', table_name, ordinal_position, column_name, data_type, udt_name, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema()",
-		"SELECT 'con', tc.table_name, tc.constraint_name, tc.constraint_type, COALESCE(kcu.ordinal_position, 0), COALESCE(kcu.column_name, ''), COALESCE(ccu.table_name, ''), COALESCE(ccu.column_name, ''), COALESCE(rc.update_rule, ''), COALESCE(rc.delete_rule, '') FROM information_schema.table_constraints tc LEFT JOIN information_schema.key_column_usage kcu ON tc.constraint_schema = kcu.constraint_schema AND tc.constraint_name = kcu.constraint_name AND tc.table_name = kcu.table_name LEFT JOIN information_schema.constraint_column_usage ccu ON tc.constraint_schema = ccu.constraint_schema AND tc.constraint_name = ccu.constraint_name AND tc.constraint_type = 'FOREIGN KEY' LEFT JOIN information_schema.referential_constraints rc ON tc.constraint_schema = rc.constraint_schema AND tc.constraint_name = rc.constraint_name WHERE tc.table_schema = current_schema() AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')",
-		"SELECT 'chk', cls.relname, con.conname, pg_get_constraintdef(con.oid) FROM pg_constraint con JOIN pg_class cls ON cls.oid = con.conrelid JOIN pg_namespace ns ON ns.oid = cls.relnamespace WHERE ns.nspname = current_schema() AND con.contype = 'c'",
-		"SELECT 'idx', t.relname, ix.indisunique, ix.indisprimary, pg_get_indexdef(ix.indexrelid, k.ord::int, true) FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace ns ON ns.oid = t.relnamespace CROSS JOIN LATERAL generate_subscripts(ix.indkey, 1) AS k(ord) WHERE ns.nspname = current_schema() AND t.relkind = 'r'",
-	}
-	case db.MySQL => []string{
-		"SELECT 'col', table_name, ordinal_position, column_name, data_type, column_type, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default, extra FROM information_schema.columns WHERE table_schema = database()",
-		"SELECT 'idx', table_name, index_name, non_unique, seq_in_index, COALESCE(column_name, ''), COALESCE(expression, ''), COALESCE(CAST(sub_part AS CHAR), ''), index_type, CASE WHEN index_name = 'PRIMARY' THEN 'PRIMARY' ELSE 'SECONDARY' END FROM information_schema.statistics WHERE table_schema = database()",
-		"SELECT 'fk', k.table_name, k.constraint_name, k.ordinal_position, k.column_name, k.referenced_table_name, k.referenced_column_name, COALESCE(rc.update_rule, ''), COALESCE(rc.delete_rule, '') FROM information_schema.key_column_usage k LEFT JOIN information_schema.referential_constraints rc ON rc.constraint_schema = k.constraint_schema AND rc.constraint_name = k.constraint_name AND rc.table_name = k.table_name WHERE k.table_schema = database() AND k.referenced_table_name IS NOT NULL",
-	}
-	case db.MSSQL => []string{
-		"SELECT 'col', table_name, ordinal_position, column_name, data_type, character_maximum_length, numeric_precision, numeric_scale, datetime_precision, is_nullable, column_default FROM information_schema.columns WHERE table_schema = SCHEMA_NAME()",
-		"SELECT 'idx', t.name, CASE WHEN COALESCE(kc.is_system_named, 0) = 1 THEN 'sys' ELSE CONCAT('usr:', i.name) END, i.type_desc, i.is_unique, i.is_primary_key, i.is_unique_constraint, ic.key_ordinal, ic.is_included_column, ic.is_descending_key, c.name, COALESCE(i.filter_definition, '') FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.indexes i ON i.object_id = t.object_id AND i.type > 0 LEFT JOIN sys.key_constraints kc ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id WHERE s.name = SCHEMA_NAME()",
-		"SELECT 'chk', t.name, cc.definition FROM sys.check_constraints cc JOIN sys.tables t ON t.object_id = cc.parent_object_id JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE s.name = SCHEMA_NAME()",
-		"SELECT 'fk', pt.name, CASE WHEN fk.is_system_named = 1 THEN '<system-named>' ELSE fk.name END, fkc.constraint_column_id, pc.name, rt.name, rc.name, fk.update_referential_action_desc, fk.delete_referential_action_desc FROM sys.foreign_key_columns fkc JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id JOIN sys.tables pt ON pt.object_id = fkc.parent_object_id JOIN sys.schemas ps ON ps.schema_id = pt.schema_id JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id WHERE ps.name = SCHEMA_NAME()",
-	}
-	case nil => boomNil[[]string]()
-	}
+	return out
 }
 
 func userTablesQuery(d db.Dialect) string {
