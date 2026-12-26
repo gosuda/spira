@@ -563,6 +563,9 @@ func (c *Conn) joinStreamCancellation(ctx context.Context, operationErr *error) 
 		if closeErr != nil {
 			*operationErr = errors.Join(*operationErr, closeErr)
 		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			*operationErr = errors.Join(*operationErr, ctxErr)
+		}
 	}
 }
 
