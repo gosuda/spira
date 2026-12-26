@@ -121,7 +121,7 @@ func TestStartFailureEndsTheRunContextBeforeStopping(t *testing.T) {
 		t.Fatalf("stop context not live: first=%v mid=%v", first.sawStopLive, mid.sawStopLive)
 	}
 	want := []string{"start first", "start mid", "start last", "stop mid", "stop first"}
-	if got := log.events; len(got) != len(want) {
-		t.Fatalf("events = %v, want %v", got, want)
+	if !slices.Equal(log.events, want) {
+		t.Fatalf("events = %v, want %v", log.events, want)
 	}
 }
