@@ -185,10 +185,8 @@ func classifySQLiteMemory(d Dialect, dsn string) sqliteMemoryMode {
 	if !isMem {
 		return sqliteMemoryNone
 	}
-	if err == nil && params.Get("cache") == "shared" && name != ":memory:" {
-		if path, uerr := url.PathUnescape(name); uerr == nil && path != ":memory:" {
-			return sqliteMemoryShared
-		}
+	if err == nil && params.Get("cache") == "shared" {
+		return sqliteMemoryShared
 	}
 	return sqliteMemoryPrivate
 }
