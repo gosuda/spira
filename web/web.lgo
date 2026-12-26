@@ -213,6 +213,12 @@ func (r *Router) answerReply(c *Context, reply Reply) {
 	}
 	if werr := r.writeReply(c, reply); werr != nil {
 		slog.Error("web: reply write failed", "error", werr)
+		if c.writer.wrote {
+			if c.Request.Context().Err() == nil {
+				panic(http.ErrAbortHandler)
+			}
+			return
+		}
 		r.answerProblem(c, internalProblem())
 	}
 }
