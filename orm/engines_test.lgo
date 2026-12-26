@@ -4,9 +4,14 @@ package orm_test
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/orm"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -54,4 +59,93 @@ func checkEngine(t *testing.T, engine engineCase) {
 	if err := optimisticWrite(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type mssqlCaseAliasItem struct {
+	ID      itemID `col:"id"`
+	Display string `col:"Name"`
+	Alias   string `col:"name"`
+	Version int64  `col:"version"`
+}
+
+func openMSSQLCollationPool(t *testing.T, dbName string, collation string) *db.Pool {
+	t.Helper()
+	dsn := os.Getenv("SPIRA_TEST_MSSQL_DSN")
+	if dsn == "" {
+		t.Fatalf("SPIRA_TEST_MSSQL_DSN is empty; run `just engines`")
+	}
+	admin := openPool(t, "sqlserver", dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dropSQL := "IF DB_ID('" + dbName + "') IS NOT NULL BEGIN ALTER DATABASE " + dbName + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + dbName + "; END"
+	if err := exec(ctx, admin, dropSQL); err != nil {
+		t.Fatalf("drop scratch db %s: %v", dbName, err)
+	}
+	if err := exec(ctx, admin, "CREATE DATABASE "+dbName+" COLLATE "+collation); err != nil {
+		t.Fatalf("create scratch db %s: %v", dbName, err)
+	}
+	t.Cleanup(func() {
+		cctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if err := exec(cctx, admin, dropSQL); err != nil {
+			t.Errorf("cleanup scratch db %s: %v", dbName, err)
+		}
+	})
+	return openPool(t, "sqlserver", strings.Replace(dsn, "spira_test", dbName, 1))
+}
+
+func TestEngineMSSQLColumnCollationIdentity(t *testing.T) {
+	tbl := orm.Table[mssqlCaseAliasItem, itemID]{Name: "orm_case_items", Key: "id", Version: "version"}
+
+	t.Run("case_insensitive_rejects_alias", func(t *testing.T) {
+		pool := openMSSQLCollationPool(t, "spira_orm_ci", "Latin1_General_100_CI_AS")
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if err := exec(ctx, pool, "CREATE TABLE orm_case_items (id BIGINT PRIMARY KEY, [Name] VARCHAR(128) NOT NULL, version BIGINT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := exec(ctx, pool, "INSERT INTO orm_case_items (id, [Name], version) VALUES (1, 'old', 1)"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := orm.InSession[int](ctx, pool, func(s *orm.Session) (int, error) {
+			held := orm.Attach[mssqlCaseAliasItem, itemID](s, tbl, []mssqlCaseAliasItem{{ID: 1, Display: "old", Alias: "old", Version: 1}})
+			if len(held) != 0 {
+				held[0].Alias = "new"
+			}
+			return 0, nil
+		})
+		if !errors.Is(err, db.ErrShapeMismatch) {
+			t.Fatalf("case-insensitive duplicate mapping error = %v, want db.ErrShapeMismatch", err)
+		}
+	})
+
+	t.Run("case_sensitive_accepts_distinct_columns", func(t *testing.T) {
+		pool := openMSSQLCollationPool(t, "spira_orm_cs", "Latin1_General_100_CS_AS")
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if err := exec(ctx, pool, "CREATE TABLE orm_case_items (id BIGINT PRIMARY KEY, [Name] VARCHAR(128) NOT NULL, [name] VARCHAR(128) NOT NULL, version BIGINT NOT NULL)"); err != nil {
+			t.Fatal(err)
+		}
+		if err := exec(ctx, pool, "INSERT INTO orm_case_items (id, [Name], [name], version) VALUES (1, 'Upper', 'lower', 1)"); err != nil {
+			t.Fatal(err)
+		}
+		_, err := orm.InSession[int](ctx, pool, func(s *orm.Session) (int, error) {
+			held := orm.Attach[mssqlCaseAliasItem, itemID](s, tbl, []mssqlCaseAliasItem{{ID: 1, Display: "Upper", Alias: "lower", Version: 1}})
+			if len(held) != 1 {
+				t.Fatalf("Attach returned %d rows, want 1", len(held))
+			}
+			held[0].Alias = "lower-updated"
+			return 0, nil
+		})
+		if err != nil {
+			t.Fatalf("case-sensitive distinct mapping failed: %v", err)
+		}
+		got, qerr := db.One[mssqlCaseAliasItem](ctx, pool, "SELECT id, [Name], [name], version FROM orm_case_items WHERE id = @p1", 1)
+		if qerr != nil || got == nil {
+			t.Fatalf("verify row: got=%+v err=%v", got, qerr)
+		}
+		if got.Display != "Upper" || got.Alias != "lower-updated" || got.Version != 2 {
+			t.Fatalf("stored row = %+v, want Display=Upper Alias=lower-updated Version=2", got)
+		}
+	})
 }
