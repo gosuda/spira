@@ -1,0 +1,21 @@
+package orm_test
+
+import (
+	"testing"
+
+	"github.com/gosuda/spira/db"
+	"github.com/gosuda/spira/orm"
+)
+
+func TestMSSQLColumnIdentityPreservesCase(t *testing.T) {
+	upper := orm.CanonicalColumnIDForTest(db.MSSQL{}, "Name")
+	lower := orm.CanonicalColumnIDForTest(db.MSSQL{}, "name")
+	if upper == lower {
+		t.Fatalf("MSSQL column identity folds %q and %q together", upper, lower)
+	}
+	for _, dialect := range []db.Dialect{db.SQLite{}, db.MySQL{}} {
+		if upper, lower := orm.CanonicalColumnIDForTest(dialect, "Name"), orm.CanonicalColumnIDForTest(dialect, "name"); upper != lower {
+			t.Fatalf("%T column identity distinguishes %q and %q", dialect, upper, lower)
+		}
+	}
+}
