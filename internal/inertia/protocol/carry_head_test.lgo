@@ -1,0 +1,154 @@
+package protocol_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/gosuda/spira/internal/inertia/protocol"
+	"github.com/gosuda/spira/web"
+)
+
+type browser struct {
+	t    *testing.T
+	c    *http.Client
+	base *url.URL
+	root string
+}
+
+func newBrowser(t *testing.T) *browser {
+	t.Helper()
+	r := web.NewRouter()
+	render := func(ex *web.Context) (web.Reply, error) {
+		return protocol.Serve(ex, page(nil))
+	}
+	r.Handle("POST", "/form", func(ex *web.Context) (web.Reply, error) {
+		return protocol.Serve(ex, protocol.Route{Run: func(ex *web.Context) (web.Reply, error) {
+			if err := protocol.AddFlash(ex, "message", "Saved!"); err != nil {
+				return nil, err
+			}
+			protocol.SetFlag(ex, protocol.ClearHistory)
+			return nil, formError()
+		}})
+	})
+	r.Handle("GET", "/page", render)
+	r.Handle("HEAD", "/page", render)
+	srv := httptest.NewTLSServer(r)
+	t.Cleanup(srv.Close)
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookie jar: %v", err)
+	}
+	c := srv.Client()
+	c.Jar = jar
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	base, perr := url.Parse(srv.URL)
+	if perr != nil {
+		t.Fatalf("parse base URL: %v", perr)
+	}
+	return &browser{t: t, c: c, base: base, root: srv.URL}
+}
+
+func (b *browser) call(method, path string, header http.Header) (*http.Response, string) {
+	b.t.Helper()
+	req, err := http.NewRequest(method, b.root+path, nil)
+	if err != nil {
+		b.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	for key, values := range header {
+		for _, v := range values {
+			req.Header.Add(key, v)
+		}
+	}
+	resp, rerr := b.c.Do(req)
+	if rerr != nil {
+		b.t.Fatalf("%s %s: %v", method, path, rerr)
+	}
+	body, berr := io.ReadAll(resp.Body)
+	if cerr := resp.Body.Close(); cerr != nil {
+		b.t.Errorf("close %s %s: %v", method, path, cerr)
+	}
+	if berr != nil {
+		b.t.Fatalf("%s %s body: %v", method, path, berr)
+	}
+	return resp, string(body)
+}
+
+func (b *browser) post() {
+	b.t.Helper()
+	resp, _ := b.call("POST", "/form", http.Header{"Accept": {"text/html"}, "Referer": {b.root + "/page"}, "X-Inertia": {"true"}})
+	if resp.StatusCode != http.StatusSeeOther {
+		b.t.Fatalf("validation status = %d, want 303", resp.StatusCode)
+	}
+	if got := len(b.c.Jar.Cookies(b.base)); got != 1 {
+		b.t.Fatalf("cookies after the redirect = %d, want the carry cookie", got)
+	}
+}
+
+func expiring(resp *http.Response) bool {
+	for _, raw := range resp.Header.Values("Set-Cookie") {
+		cookie, err := http.ParseSetCookie(raw)
+		if err != nil {
+			continue
+		}
+		if cookie.Name == cookieName && cookie.MaxAge < 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *browser) headLeavesCarry(mode string, header http.Header) {
+	b.t.Helper()
+	resp, body := b.call("HEAD", "/page", header)
+	if resp.StatusCode != http.StatusOK {
+		b.t.Fatalf("%s HEAD status = %d, want 200", mode, resp.StatusCode)
+	}
+	if body != "" {
+		b.t.Fatalf("%s HEAD returned a %d-byte body", mode, len(body))
+	}
+	if expiring(resp) {
+		b.t.Fatalf("%s HEAD expired the carry cookie: %v", mode, resp.Header.Values("Set-Cookie"))
+	}
+}
+
+func (b *browser) getConsumesCarry(mode string, header http.Header) {
+	b.t.Helper()
+	resp, body := b.call("GET", "/page", header)
+	if !strings.Contains(body, `"flash"`) || !strings.Contains(body, `"clearHistory":true`) {
+		b.t.Fatalf("%s GET after HEAD did not show the pending carry: %s", mode, body)
+	}
+	if !expiring(resp) {
+		b.t.Fatalf("%s GET did not expire the consumed cookie: %v", mode, resp.Header.Values("Set-Cookie"))
+	}
+}
+
+func (b *browser) getHasNothing(mode string, header http.Header) {
+	b.t.Helper()
+	resp, body := b.call("GET", "/page", header)
+	if strings.Contains(body, `"flash"`) || strings.Contains(body, `"clearHistory"`) {
+		b.t.Fatalf("%s second GET still shows consumed carry: %s", mode, body)
+	}
+	if expiring(resp) {
+		b.t.Fatalf("%s second GET expired a cookie it never received: %v", mode, resp.Header.Values("Set-Cookie"))
+	}
+}
+
+func (b *browser) runMode(mode string, header http.Header) {
+	b.t.Helper()
+	b.headLeavesCarry(mode, header)
+	b.getConsumesCarry(mode, header)
+	b.getHasNothing(mode, header)
+	b.post()
+}
+
+func TestHeadIsNotAConsumingVisit(t *testing.T) {
+	b := newBrowser(t)
+	b.post()
+	b.runMode("html", nil)
+	b.runMode("json", http.Header{"X-Inertia": {"true"}})
+}
