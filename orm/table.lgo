@@ -42,6 +42,7 @@ type MappedTable[E any, K comparable] struct {
 	fault        error
 	sealed       bool
 	seenCols     map[string]bool
+	colNames     []string
 	byKey        map[K]*entityRow[E, K]
 	byPointer    map[*E]*entityRow[E, K]
 }
@@ -90,6 +91,7 @@ func MapColumn[E any, K comparable, F any](r *MappedTable[E, K], name string, pr
 		return
 	}
 	r.seenCols[colID] = true
+	r.colNames = append(r.colNames, name)
 	column := mappedColumn[E]{
 		quoted: quoteIdentifier(r.session.dialect, name),
 		value:  func(e *E) any { return fieldValue(project(e)) },
@@ -197,6 +199,10 @@ func (r *MappedTable[E, K]) seal() {
 	if r.table.Name == "" || r.key < 0 || (r.table.Version != "" && r.version < 0) {
 		r.fail("missing table name, key, or version mapping")
 	}
+	if r.fault != nil {
+		return
+	}
+	r.checkMSSQLColumnIdentity()
 	if r.fault != nil {
 		return
 	}
@@ -413,4 +419,54 @@ func canonicalColumnID(d db.Dialect, name string) string {
 	case nil:
 	}
 	return strings.ToLower(name)
+}
+
+func needsMSSQLCollationCheck(names []string) bool {
+	if len(names) < 2 {
+		return false
+	}
+	folded := make(map[string]bool, len(names))
+	for _, name := range names {
+		for i := range len(name) {
+			if name[i] >= 0x80 {
+				return true
+			}
+		}
+		low := strings.ToLower(name)
+		if _, exists := folded[low]; exists {
+			return true
+		}
+		folded[low] = true
+	}
+	return false
+}
+
+func (r *MappedTable[E, K]) checkMSSQLColumnIdentity() {
+	if _, ok := r.session.dialect.(db.MSSQL); !ok || r.session.tx == nil || r.session.ctx == nil {
+		return
+	}
+	if !needsMSSQLCollationCheck(r.colNames) {
+		return
+	}
+	var query strings.Builder
+	query.WriteString("SELECT COUNT(DISTINCT CAST(v.name AS NVARCHAR(256)) COLLATE DATABASE_DEFAULT) FROM (VALUES ")
+	args := make([]any, len(r.colNames))
+	for i, name := range r.colNames {
+		if i != 0 {
+			query.WriteString(", ")
+		}
+		query.WriteByte('(')
+		appendPlaceholder(&query, r.session.dialect, i+1)
+		query.WriteByte(')')
+		args[i] = name
+	}
+	query.WriteString(") AS v(name)")
+	count, err := db.One[int64](r.session.ctx, r.session.tx, query.String(), args...)
+	if err != nil {
+		r.fault = err
+		return
+	}
+	if (count ?? 0) < int64(len(r.colNames)) {
+		r.fail("column is mapped by more than one field")
+	}
 }
