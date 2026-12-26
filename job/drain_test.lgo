@@ -73,3 +73,79 @@ func TestQueueStopWakesDrainWhenLastSenderLeaves(t *testing.T) {
 		}
 	})
 }
+
+func TestQueueStopReleasesRetainedRunAndBuffer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	q := job.NewQueue[[]byte](2, 16, func(context.Context, []byte) error {
+		return nil
+	})
+	if err := q.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+		return
+	}
+	if !job.QueueHasRetainedRun[[]byte](q) {
+		t.Fatal("active queue did not retain run state")
+		return
+	}
+	if err := q.Enqueue(ctx, make([]byte, 1024)); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+		return
+	}
+	if err := q.Stop(ctx); err != nil {
+		t.Fatalf("first Stop: %v", err)
+		return
+	}
+	if job.QueueHasRetainedRun[[]byte](q) {
+		t.Fatal("stopped queue still retains run and items channel buffer")
+		return
+	}
+	if err := q.Stop(ctx); err != nil {
+		t.Fatalf("repeat Stop: %v", err)
+		return
+	}
+}
+
+func TestQueueTimedOutStopReleasesUndrainedRunOnceWorkersExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{}, 1)
+	q := job.NewQueue[[]byte](1, 8, func(hctx context.Context, _ []byte) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-hctx.Done()
+		return nil
+	})
+	if err := q.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+		return
+	}
+	for range 4 {
+		if err := q.Enqueue(ctx, make([]byte, 4096)); err != nil {
+			t.Fatalf("Enqueue: %v", err)
+			return
+		}
+	}
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("worker never started first item")
+		return
+	}
+	shortCtx, shortCancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer shortCancel()
+	if err := q.Stop(shortCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed-out Stop = %v, want DeadlineExceeded", err)
+		return
+	}
+	if err := q.Stop(ctx); err != nil {
+		t.Fatalf("join Stop after cancellation: %v", err)
+		return
+	}
+	if job.QueueHasRetainedRun[[]byte](q) {
+		t.Fatal("queue retained undrained items buffer after workers exited")
+		return
+	}
+}
