@@ -1,9 +1,12 @@
 package ollama_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/gosuda/spira/ai"
 )
 
 func TestStreamStopsAfterADecodeError(t *testing.T) {
@@ -15,7 +18,7 @@ func TestStreamStopsAfterADecodeError(t *testing.T) {
 
 	var faults, afterFault int
 	seen := false
-	for _, err := range testClient(srv).Stream(t.Context(), ask()) {
+	for _, err := range testClient(srv).Stream(context.Background(), ai.Request{Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}}}) {
 		if err != nil {
 			faults++
 			seen = true
