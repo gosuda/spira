@@ -116,9 +116,10 @@ func firstSetPoolOptions(opts []PoolOptions) PoolOptions {
 	return merged
 }
 
-func resolvePoolOptions(d Dialect, dsn string, opts []PoolOptions) PoolOptions {
+func resolvePoolOptions(d Dialect, dsn string, opts []PoolOptions) (PoolOptions, error) {
 	defaults := poolDefaults(d)
 	merged := firstSetPoolOptions(opts)
+	explicitMaxOpenConns := merged.MaxOpenConns
 	if merged.MaxOpenConns == 0 {
 		merged.MaxOpenConns = defaults.MaxOpenConns
 	}
@@ -138,7 +139,16 @@ func resolvePoolOptions(d Dialect, dsn string, opts []PoolOptions) PoolOptions {
 			merged.MaxIdleConns = 1
 		}
 	}
-	return merged
+	if isPrivateMemorySQLite(d, dsn) {
+		if explicitMaxOpenConns > 1 {
+			return PoolOptions{}, fmt.Errorf("db: private in-memory database %q cannot use %d connections; add cache=shared to share it", dsn, explicitMaxOpenConns)
+		}
+		merged.MaxOpenConns = 1
+		if merged.MaxIdleConns > 1 {
+			merged.MaxIdleConns = 1
+		}
+	}
+	return merged, nil
 }
 
 // isInMemorySQLite reports whether the SQLite DSN names an in-memory
@@ -168,6 +178,23 @@ func isInMemorySQLite(d Dialect, dsn string) bool {
 	return params.Get("mode") == "memory"
 }
 
+// isPrivateMemorySQLite reports whether the SQLite DSN names a private
+// in-memory database. Such a database is available only through the one
+// connection that opened it (and disappears when that connection closes),
+// unless the DSN carries cache=shared to make it shareable.
+func isPrivateMemorySQLite(d Dialect, dsn string) bool {
+	if !isInMemorySQLite(d, dsn) {
+		return false
+	}
+	_, query, _ := strings.Cut(dsn, "?")
+	query, _, _ = strings.Cut(query, "#")
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		return true
+	}
+	return params.Get("cache") != "shared"
+}
+
 func applyPoolLimits(handle *sql.DB, opts PoolOptions) {
 	handle.SetMaxOpenConns(opts.MaxOpenConns)
 	handle.SetMaxIdleConns(opts.MaxIdleConns)
@@ -184,7 +211,14 @@ func Open(driver string, dsn string, opts ...PoolOptions) (*Pool?, error) {
 	if err != nil {
 		return nil, ClassifyDriverError(dialect, fmt.Errorf("db: open %s: %w", driver, err))
 	}
-	applyPoolLimits(handle, resolvePoolOptions(dialect, dsn, opts))
+	resolved, err := resolvePoolOptions(dialect, dsn, opts)
+	if err != nil {
+		if cerr := handle.Close(); cerr != nil {
+			return nil, errors.Join(err, cerr)
+		}
+		return nil, err
+	}
+	applyPoolLimits(handle, resolved)
 	return &Pool{handle: handle, dialect: dialect, stmts: &stmtCache{}, migSem: make(chan struct{}, 1)}, nil
 }
 
