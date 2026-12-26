@@ -169,6 +169,9 @@ func (c *Client) Embed(ctx context.Context, texts const []string) ([][]float32, 
 	if verr != nil {
 		return nil, ErrProviderError.Wrap(verr)
 	}
+	if len(vectors) != len(texts) {
+		return nil, ErrProviderError.Wrap(fmt.Errorf("embedding response returned %d vectors for %d inputs", len(vectors), len(texts)))
+	}
 	return vectors, nil
 }
 
