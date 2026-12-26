@@ -335,6 +335,9 @@ func peekEmpty(req *http.Request, wait time.Duration) (bool, io.ReadCloser, erro
 	defer timer.Stop()
 	select {
 	case got := <-seen:
+		if got.err != nil && !errors.Is(got.err, io.EOF) {
+			return false, nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: read body of unknown length: %w", got.err))
+		}
 		if got.n > 0 {
 			kept := bytes.NewReader(got.first[:got.n])
 			return false, &pushedBody{Reader: io.MultiReader(kept, req.Body), closer: req.Body}, nil
@@ -367,13 +370,14 @@ type delivery struct {
 	settled  chan struct{}
 	deadline time.Time
 	state    sync.Locked[deliveryState]
-	fired    sync.Locked[bool]
 }
 
 type deliveryState struct {
-	resp  *http.Response?
-	fault error
-	done  time.Time
+	decided  bool
+	timedOut bool
+	resp     *http.Response?
+	fault    error
+	done     time.Time
 }
 
 func (rl *relay) deliver(req *http.Request, base *url.URL) (*http.Response?, error) {
@@ -386,15 +390,12 @@ func (rl *relay) deliver(req *http.Request, base *url.URL) (*http.Response?, err
 	}
 	var got deliveryState
 	d.state.WithLock(func(slot *deliveryState) { got = *slot })
-	exceeded := false
-	if req.Context().Err() == nil {
-		d.fired.WithLock(func(mark *bool) { exceeded = *mark })
+	if got.timedOut {
+		cancel()
+		return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream headers exceeded %s", rl.timeout))
 	}
 	if got.fault != nil {
 		cancel()
-		if exceeded {
-			return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream headers exceeded %s", rl.timeout))
-		}
 		return nil, ErrBadGateway.Wrap(got.fault)
 	}
 	upstream := got.resp
@@ -402,7 +403,7 @@ func (rl *relay) deliver(req *http.Request, base *url.URL) (*http.Response?, err
 		cancel()
 		return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream answered without a response"))
 	}
-	if exceeded || headersLate(got.done, deadline) {
+	if headersLate(got.done, deadline) {
 		cancel()
 		upstream.Body.Close()?
 		return nil, ErrBadGateway.Wrap(fmt.Errorf("gateway: upstream headers exceeded %s", rl.timeout))
@@ -423,29 +424,52 @@ func headersLate(done time.Time, deadline time.Time) bool {
 func (d *delivery) fetchUpstream() error {
 	defer close(d.settled)
 	resp, err := http.DefaultTransport.RoundTrip(d.upstream.outbound(d.demand, d.target, d.slot))
+	var closeResp *http.Response?
 	d.state.WithLock(func(slot *deliveryState) {
+		if slot.decided {
+			closeResp = resp
+			return
+		}
+		slot.decided = true
 		slot.resp = resp
 		slot.fault = err
 		slot.done = time.Now()
 	})
+	if r := closeResp; r != nil {
+		r.Body.Close()?
+	}
 	return nil
 }
 
 func (d *delivery) watchTimeout(ctx context.Context, cancel context.CancelFunc) error {
-	timer := time.NewTimer(d.upstream.timeout)
+	wait := time.Until(d.deadline)
+	if wait <= 0 {
+		d.tripTimeout(cancel)
+		return nil
+	}
+	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		select {
-		case <-d.settled:
-		default:
-			d.fired.WithLock(func(mark *bool) { *mark = true })
-			cancel()
-		}
+		d.tripTimeout(cancel)
 	case <-d.settled:
 	case <-ctx.Done():
 	}
 	return nil
+}
+
+func (d *delivery) tripTimeout(cancel context.CancelFunc) {
+	shouldCancel := false
+	d.state.WithLock(func(slot *deliveryState) {
+		if !slot.decided {
+			slot.decided = true
+			slot.timedOut = true
+			shouldCancel = true
+		}
+	})
+	if shouldCancel {
+		cancel()
+	}
 }
 
 type releasingBody struct {

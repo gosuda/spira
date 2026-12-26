@@ -1,0 +1,217 @@
+package websocket_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/websocket"
+)
+
+func cancelAfterDelay(ctx context.Context, conn *websocket.Conn, cancel context.CancelFunc) (error, error) {
+	done := make(chan error, 1)
+	go group (context.Background()) {
+		go func() error {
+			_, _, err := conn.Next(ctx)
+			done <- err
+			return nil
+		}()
+		go func() error {
+			time.Sleep(25 * time.Millisecond)
+			cancel()
+			return nil
+		}()
+	}
+	return <-done, nil
+}
+
+func TestHijackedReadCanceledWithoutDeadline(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer func() {
+		if err := clientConn.Close(); err != nil {
+			t.Errorf("close clientConn: %v", err)
+		}
+	}()
+	conn := websocket.ServeHijacked(serverConn, bufio.NewReadWriter(bufio.NewReader(serverConn), bufio.NewWriter(serverConn)), "", 1024)
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close ws conn: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	err, gerr := cancelAfterDelay(ctx, conn, cancel)
+	if gerr != nil {
+		t.Fatal(gerr)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Next error = %v, want context.Canceled", err)
+	}
+}
+
+func TestHijackedWritePreCanceledEmitsZeroBytes(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer func() {
+		if err := clientConn.Close(); err != nil {
+			t.Errorf("close clientConn: %v", err)
+		}
+	}()
+	conn := websocket.ServeHijacked(serverConn, bufio.NewReadWriter(bufio.NewReader(serverConn), bufio.NewWriter(serverConn)), "", 1024)
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close ws conn: %v", err)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := conn.WriteText(ctx, []byte("should-not-send")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteText error = %v, want context.Canceled", err)
+	}
+	if err := clientConn.SetReadDeadline(time.Now().Add(30 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [16]byte
+	n, rerr := clientConn.Read(buf[:])
+	if n != 0 {
+		t.Fatalf("pre-canceled write emitted %d bytes", n)
+	}
+	if rerr == nil {
+		t.Fatalf("expected timeout on silent peer")
+	}
+}
+
+type deadlineSetupRaceConn struct {
+	net.Conn
+	cancel         context.CancelFunc
+	readCalls      sync.Locked[int]
+	writeCalls     sync.Locked[int]
+	readInterrupt  chan struct{}
+	writeInterrupt chan struct{}
+}
+
+func notifySetupInterrupt(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func awaitSetupInterrupt(ch chan struct{}) {
+	select {
+	case <-ch:
+	case <-time.After(25 * time.Millisecond):
+	}
+}
+
+func (c *deadlineSetupRaceConn) SetReadDeadline(deadline time.Time) error {
+	call := 0
+	c.readCalls.WithLock(func(n *int) {
+		*n = *n + 1
+		call = *n
+	})
+	if call == 1 {
+		c.cancel()
+		awaitSetupInterrupt(c.readInterrupt)
+	} else if !deadline.IsZero() {
+		notifySetupInterrupt(c.readInterrupt)
+	}
+	return c.Conn.SetReadDeadline(deadline)
+}
+
+func (c *deadlineSetupRaceConn) SetWriteDeadline(deadline time.Time) error {
+	call := 0
+	c.writeCalls.WithLock(func(n *int) {
+		*n = *n + 1
+		call = *n
+	})
+	if call == 1 {
+		c.cancel()
+		awaitSetupInterrupt(c.writeInterrupt)
+	} else if !deadline.IsZero() {
+		notifySetupInterrupt(c.writeInterrupt)
+	}
+	return c.Conn.SetWriteDeadline(deadline)
+}
+
+func newDeadlineSetupRaceConn(conn net.Conn, cancel context.CancelFunc) *deadlineSetupRaceConn {
+	return &deadlineSetupRaceConn{
+		Conn: conn, cancel: cancel,
+		readInterrupt: make(chan struct{}, 1), writeInterrupt: make(chan struct{}, 1),
+	}
+}
+
+func runCancellationDuringSetup(conn *websocket.Conn, ctx context.Context, operation func(context.Context) error) error {
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	expired := make(chan struct{}, 1)
+	go group (context.Background()) {
+		go func() error {
+			done <- operation(ctx)
+			close(finished)
+			return nil
+		}()
+		go func() error {
+			select {
+			case <-finished:
+			case <-time.After(150 * time.Millisecond):
+				notifySetupInterrupt(expired)
+				if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+					return err
+				}
+			}
+			return nil
+		}()
+	}
+	err := <-done
+	select {
+	case <-expired:
+		return errors.New("operation returned only after the watchdog closed the connection")
+	default:
+		return err
+	}
+}
+
+func hijackedDeadlineRace(t *testing.T) (*websocket.Conn, net.Conn, context.Context, context.CancelFunc) {
+	t.Helper()
+	serverConn, clientConn := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	probe := newDeadlineSetupRaceConn(serverConn, cancel)
+	conn := websocket.ServeHijacked(probe, bufio.NewReadWriter(bufio.NewReader(serverConn), bufio.NewWriter(serverConn)), "", 1024)
+	t.Cleanup(func() {
+		cancel()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close ws conn: %v", err)
+		}
+		if err := clientConn.Close(); err != nil {
+			t.Errorf("close clientConn: %v", err)
+		}
+	})
+	return conn, clientConn, ctx, cancel
+}
+
+func TestHijackedReadCancelDuringSetupStaysInterrupted(t *testing.T) {
+	conn, _, ctx, _ := hijackedDeadlineRace(t)
+	err := runCancellationDuringSetup(conn, ctx, func(actx context.Context) error {
+		_, _, nerr := conn.Next(actx)
+		return nerr
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Next error = %v, want context.Canceled", err)
+	}
+}
+
+func TestHijackedWriteCancelDuringSetupStaysInterrupted(t *testing.T) {
+	conn, _, ctx, _ := hijackedDeadlineRace(t)
+	err := runCancellationDuringSetup(conn, ctx, func(actx context.Context) error {
+		return conn.WriteText(actx, []byte("setup-cancel"))
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WriteText error = %v, want context.Canceled", err)
+	}
+}

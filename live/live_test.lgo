@@ -778,7 +778,14 @@ func writeFailureLogs(t *testing.T, gone bool) int {
 	r := web.NewRouter()
 	r.Handle("GET", "/events", rawHandler(events))
 	out := &brokenPipe{header: http.Header{}, gone: gone, cancel: cancel}
-	r.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/events", nil).WithContext(ctx))
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil && rec != http.ErrAbortHandler {
+				panic(rec)
+			}
+		}()
+		r.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/events", nil).WithContext(ctx))
+	}()
 	return countRecords(logs, "write event")
 }
 
