@@ -71,6 +71,9 @@ func ToolFromSchema[In any](name string, description string, call func(ctx conte
 				if filled {
 					return call(ctx, in)
 				}
+				if err := RejectRootNullItems[In](jsontext.Value(arguments)); err != nil {
+					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
+				}
 				if err := json.Unmarshal([]byte(arguments), any(&in)); err != nil {
 					return "", ErrInvalidToolArguments.Wrap(fmt.Errorf("ai: tool %s: arguments: %w", name, err))
 				}
@@ -78,6 +81,15 @@ func ToolFromSchema[In any](name string, description string, call func(ctx conte
 			},
 		}
 	}
+}
+
+
+func RejectRootNullItems[In any](v jsontext.Value) error {
+	const switch In {
+	case ~[]string:
+		return RejectNullArrayItems(v)
+	}
+	return nil
 }
 
 type ToolFieldContext struct {

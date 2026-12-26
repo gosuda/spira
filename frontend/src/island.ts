@@ -81,6 +81,7 @@ export class SpiraIslandElement extends HTMLElement {
 	private cleanup: IslandCleanup | null = null;
 	private disposeQueued = false;
 	private loadToken = 0;
+	private disposeToken = 0;
 
 	connectedCallback(): void {
 		this.cancelPendingDispose();
@@ -133,6 +134,7 @@ export class SpiraIslandElement extends HTMLElement {
 				return;
 			}
 			this.disposeQueued = false;
+			this.disposeToken += 1;
 			this.cleanup?.();
 			this.cleanup = null;
 			this.mounted = false;
@@ -200,8 +202,9 @@ export class SpiraIslandElement extends HTMLElement {
 					child.remove();
 				}
 			}
+			const errorToken = this.disposeToken;
 			const onError = (error: unknown): void => {
-				if (token !== this.loadToken) {
+				if (errorToken !== this.disposeToken) {
 					return;
 				}
 				console.error(`spira-island: failed to mount island "${entry}"`, error);

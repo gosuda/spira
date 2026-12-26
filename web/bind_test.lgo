@@ -236,6 +236,35 @@ func TestRouteBindsOptionalJSONListBody(t *testing.T) {
 	}
 }
 
+func TestRouteHandlesNullJSONListBodies(t *testing.T) {
+	r := web.NewRouter()
+	web.Route(r, "POST", "/optional", func(ctx *web.Context, in BindOptionalListIn) (web.Reply, error) {
+		if in.Tags != nil {
+			tags := in.Tags ?? []string{}
+			return web.Data{Value: $"present:{len(tags)}"}, nil
+		}
+		return web.Data{Value: "absent"}, nil
+	})
+	web.Route(r, "POST", "/required", func(ctx *web.Context, in BindRequiredListIn) (web.Reply, error) {
+		return web.Data{Value: $"present:{len(in.Tags)}"}, nil
+	})
+	optionalNull := httptest.NewRequest(http.MethodPost, "/optional", strings.NewReader(`null`))
+	optionalNull.Header.Set("Content-Type", "application/json")
+	rec := call(t, r, optionalNull)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "absent") {
+		t.Fatalf("optional null list status %d body %q, want absent", rec.Code, rec.Body.String())
+	}
+	optionalItem := httptest.NewRequest(http.MethodPost, "/optional", strings.NewReader(`["a",null]`))
+	optionalItem.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, optionalItem), http.StatusBadRequest)
+	requiredNull := httptest.NewRequest(http.MethodPost, "/required", strings.NewReader(`null`))
+	requiredNull.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, requiredNull), http.StatusBadRequest)
+	requiredItem := httptest.NewRequest(http.MethodPost, "/required", strings.NewReader(`["a",null]`))
+	requiredItem.Header.Set("Content-Type", "application/json")
+	assertProblemJSON(t, call(t, r, requiredItem), http.StatusBadRequest)
+}
+
 func TestRouteRejectsOmittedRequiredJSONListBody(t *testing.T) {
 	r := web.NewRouter()
 	web.Route(r, "POST", "/tags", func(ctx *web.Context, in BindRequiredListIn) (web.Reply, error) {
