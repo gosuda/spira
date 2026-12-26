@@ -41,6 +41,8 @@ type MappedTable[E any, K comparable] struct {
 	generatedSQL string
 	fault        error
 	sealed       bool
+	seenCols     map[string]bool
+	colNames     []string
 	byKey        map[K]*entityRow[E, K]
 	byPointer    map[*E]*entityRow[E, K]
 }
@@ -65,7 +67,7 @@ func ResolveTable[E any, K comparable](s *Session, t Table[E, K], mapColumns fun
 		}
 		return &MappedTable[E, K]{session: s, table: t, sealed: true, fault: tableFault(t.Name, "conflicting table mapping")}
 	}
-	rows := &MappedTable[E, K]{session: s, table: t, key: -1, version: -1, byKey: make(map[K]*entityRow[E, K]), byPointer: make(map[*E]*entityRow[E, K])}
+	rows := &MappedTable[E, K]{session: s, table: t, key: -1, version: -1, seenCols: make(map[string]bool), byKey: make(map[K]*entityRow[E, K]), byPointer: make(map[*E]*entityRow[E, K])}
 	mapColumns(rows)
 	rows.seal()
 	rows.sealed = true
@@ -83,11 +85,37 @@ func MapColumn[E any, K comparable, F any](r *MappedTable[E, K], name string, pr
 		r.fail("entity field has no col tag")
 		return
 	}
+	colID := canonicalColumnID(r.session.dialect, name)
+	if _, dup := r.seenCols[colID]; dup {
+		r.fail("column is mapped by more than one field")
+		return
+	}
+	r.seenCols[colID] = true
+	r.colNames = append(r.colNames, name)
 	column := mappedColumn[E]{
 		quoted: quoteIdentifier(r.session.dialect, name),
 		value:  func(e *E) any { return fieldValue(project(e)) },
 		same:   func(a, b *E) bool { return comparableFields(fieldValue(project(a)), fieldValue(project(b))) },
 	}
+	registerBlobClone(r, project)
+	if strings.EqualFold(name, r.table.Key) {
+		mapKey(r, project)
+	}
+	if strings.EqualFold(name, r.table.Version) {
+		if r.version >= 0 {
+			r.fail("version is mapped by more than one field")
+			return
+		}
+		column.integer = versionColumn[E, F](project)
+		if column.integer == nil || strings.EqualFold(name, r.table.Key) {
+			r.fail("version must be a signed integer column distinct from the key")
+		}
+		r.version = len(r.columns)
+	}
+	r.columns = append(r.columns, column)
+}
+
+func registerBlobClone[E any, K comparable, F any](r *MappedTable[E, K], project func(*E) *F) {
 	var probe F
 	if _, blob := any(&probe).(*[]byte); blob {
 		r.clones = append(r.clones, func(next, previous *E) {
@@ -114,17 +142,6 @@ func MapColumn[E any, K comparable, F any](r *MappedTable[E, K], name string, pr
 			p.Value = append(last.Value[:0], p.Value...)
 		})
 	}
-	if strings.EqualFold(name, r.table.Key) {
-		mapKey(r, project)
-	}
-	if strings.EqualFold(name, r.table.Version) {
-		column.integer = versionColumn[E, F](project)
-		if column.integer == nil || strings.EqualFold(name, r.table.Key) {
-			r.fail("version must be a signed integer column distinct from the key")
-		}
-		r.version = len(r.columns)
-	}
-	r.columns = append(r.columns, column)
 }
 
 func mapKey[E any, K comparable, F any](r *MappedTable[E, K], project func(*E) *F) {
@@ -162,8 +179,8 @@ func versionColumn[E any, F any](project func(*E) *F) integerColumn[E]? {
 
 func signedColumn[E any, F ~int | ~int8 | ~int16 | ~int32 | ~int64](project func(*E) *F, maxValue int64) integerColumn[E] {
 	return integerColumn[E]{
-		load: func(e *E) int64 { return int64(*project(e)) },
-		store: func(e *E, version int64) { *project(e) = F(version) },
+		load:     func(e *E) int64 { return int64(*project(e)) },
+		store:    func(e *E, version int64) { *project(e) = F(version) },
 		maxValue: maxValue,
 	}
 }
@@ -182,6 +199,10 @@ func (r *MappedTable[E, K]) seal() {
 	if r.table.Name == "" || r.key < 0 || (r.table.Version != "" && r.version < 0) {
 		r.fail("missing table name, key, or version mapping")
 	}
+	if r.fault != nil {
+		return
+	}
+	r.checkMSSQLColumnIdentity()
 	if r.fault != nil {
 		return
 	}
@@ -385,4 +406,81 @@ func keyScan[K comparable](src int64) (K, error) {
 		return key.V, db.ErrShapeMismatch.Wrap(err)
 	}
 	return key.V, nil
+}
+
+func canonicalColumnID(d db.Dialect, name string) string {
+	switch d.(type) {
+	case db.Postgres:
+		return name
+	case db.SQLite:
+		return asciiLower(name)
+	case db.MySQL:
+		return strings.ToLower(name)
+	case db.MSSQL:
+		return name
+	case nil:
+	}
+	return strings.ToLower(name)
+}
+
+func asciiLower(s string) string {
+	var b strings.Builder
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func needsMSSQLCollationCheck(names []string) bool {
+	if len(names) < 2 {
+		return false
+	}
+	folded := make(map[string]bool, len(names))
+	for _, name := range names {
+		for i := range len(name) {
+			if name[i] >= 0x80 {
+				return true
+			}
+		}
+		low := strings.ToLower(name)
+		if _, exists := folded[low]; exists {
+			return true
+		}
+		folded[low] = true
+	}
+	return false
+}
+
+func (r *MappedTable[E, K]) checkMSSQLColumnIdentity() {
+	if _, ok := r.session.dialect.(db.MSSQL); !ok || r.session.tx == nil || r.session.ctx == nil {
+		return
+	}
+	if !needsMSSQLCollationCheck(r.colNames) {
+		return
+	}
+	var query strings.Builder
+	query.WriteString("SELECT COUNT(DISTINCT CAST(v.name AS NVARCHAR(256)) COLLATE DATABASE_DEFAULT) FROM (VALUES ")
+	args := make([]any, len(r.colNames))
+	for i, name := range r.colNames {
+		if i != 0 {
+			query.WriteString(", ")
+		}
+		query.WriteByte('(')
+		appendPlaceholder(&query, r.session.dialect, i+1)
+		query.WriteByte(')')
+		args[i] = name
+	}
+	query.WriteString(") AS v(name)")
+	count, err := db.One[int64](r.session.ctx, r.session.tx, query.String(), args...)
+	if err != nil {
+		r.fault = err
+		return
+	}
+	if (count ?? 0) < int64(len(r.colNames)) {
+		r.fail("column is mapped by more than one field")
+	}
 }

@@ -21,6 +21,7 @@ type stmtLRU struct {
 	count        int
 	retired      [cacheCapacity]stmtEntry
 	retiredCount int
+	closed       bool
 }
 
 type stmtCache struct {
@@ -40,6 +41,9 @@ func (c *stmtCache) acquire(query string) (*sql.Stmt?, bool) {
 	var hit *sql.Stmt?
 	var found bool
 	c.state.WithLock(s => {
+		if s.closed {
+			return
+		}
 		for i := s.count - 1; i >= 0; i-- {
 			if s.entries[i].query == query {
 				s.entries[i].holders++
@@ -93,7 +97,60 @@ func (s *stmtLRU) unhold(i int) *sql.Stmt? {
 	return stmt
 }
 
+func (c *stmtCache) isClosed() bool {
+	closed := false
+	c.state.WithLock(s => {
+		closed = s.closed
+	})
+	return closed
+}
+
+type storeResult struct {
+	stmt    *sql.Stmt?
+	evicted *sql.Stmt?
+	raced   bool
+	closed  bool
+}
+
+func (c *stmtCache) storePrepared(query string, fresh *sql.Stmt) storeResult {
+	var out storeResult
+	c.state.WithLock(s => {
+		if s.closed {
+			out.closed = true
+			return
+		}
+		for i := range s.count {
+			if s.entries[i].query == query {
+				s.entries[i].holders++
+				out.stmt = s.entries[i].stmt
+				out.raced = true
+				return
+			}
+		}
+		for i := range s.retiredCount {
+			if s.retired[i].query == query {
+				s.retired[i].holders++
+				out.stmt = s.retired[i].stmt
+				out.raced = true
+				return
+			}
+		}
+		room := false
+		out.evicted, room = s.makeRoom()
+		if !room {
+			return
+		}
+		s.entries[s.count] = stmtEntry{query: query, stmt: fresh, holders: 1}
+		s.count++
+		out.stmt = fresh
+	})
+	return out
+}
+
 func (c *stmtCache) prepare(ctx context.Context, handle *sql.DB, query string) (*sql.Stmt?, error) {
+	if c.isClosed() {
+		return nil, fmt.Errorf("db: prepare: %w", errDatabaseClosed)
+	}
 	if stmt, cached := c.acquire(query); cached {
 		return stmt, nil
 	}
@@ -101,45 +158,21 @@ func (c *stmtCache) prepare(ctx context.Context, handle *sql.DB, query string) (
 	if err != nil {
 		return nil, fmt.Errorf("db: prepare: %w", err)
 	}
-	var stmt *sql.Stmt?
-	var evicted *sql.Stmt?
-	var raced bool
-	c.state.WithLock(s => {
-		for i := range s.count {
-			if s.entries[i].query == query {
-				s.entries[i].holders++
-				stmt = s.entries[i].stmt
-				raced = true
-				return
-			}
-		}
-		for i := range s.retiredCount {
-			if s.retired[i].query == query {
-				s.retired[i].holders++
-				stmt = s.retired[i].stmt
-				raced = true
-				return
-			}
-		}
-		room := false
-		evicted, room = s.makeRoom()
-		if !room {
-			return
-		}
-		s.entries[s.count] = stmtEntry{query: query, stmt: fresh, holders: 1}
-		s.count++
-		stmt = fresh
-	})
-	if old := evicted; old != nil {
+	res := c.storePrepared(query, fresh)
+	if old := res.evicted; old != nil {
 		c.noteCloseError(old.Close())
 	}
-	if !raced && stmt != nil {
-		return stmt, nil
+	if res.closed {
+		c.noteCloseError(fresh.Close())
+		return nil, fmt.Errorf("db: prepare: %w", errDatabaseClosed)
+	}
+	if !res.raced && res.stmt != nil {
+		return res.stmt, nil
 	}
 	cerr := fresh.Close()
-	if raced {
+	if res.raced {
 		c.noteCloseError(cerr)
-		return stmt, nil
+		return res.stmt, nil
 	}
 	return nil, errors.Join(errors.New("db: prepared statement cache full"), cerr)
 }
@@ -168,9 +201,10 @@ func (c *stmtCache) noteCloseError(err error) {
 	})
 }
 
-func (c *stmtCache) closeStmts() error {
+func (c *stmtCache) beginClose() []*sql.Stmt {
 	var stmts []*sql.Stmt
 	c.state.WithLock(s => {
+		s.closed = true
 		for i := range s.count {
 			stmts = append(stmts, s.entries[i].stmt)
 		}
@@ -180,6 +214,10 @@ func (c *stmtCache) closeStmts() error {
 		s.count = 0
 		s.retiredCount = 0
 	})
+	return stmts
+}
+
+func (c *stmtCache) finishClose(stmts []*sql.Stmt) error {
 	for _, stmt := range stmts {
 		c.noteCloseError(stmt.Close())
 	}

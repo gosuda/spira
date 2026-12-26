@@ -9,8 +9,8 @@ import (
 	"github.com/gosuda/spira/db"
 )
 
-const UpsertCartItemQuery = `INSERT INTO cart_items (owner_kind, owner_key, product_id, quantity)
-VALUES (?, ?, ?, ?)
+const UpsertCartItemQuery = `INSERT INTO cart_items (owner_kind, owner_key, product_id, quantity, line_token)
+VALUES (?, ?, ?, ?, ((random() & 4611686018427387903) | 1099511627776))
 ON CONFLICT (owner_kind, owner_key, product_id)
 DO UPDATE SET quantity = cart_items.quantity + excluded.quantity`
 
@@ -36,7 +36,7 @@ func UpsertCartItem(ctx context.Context, q db.Querier, args UpsertCartItemArgs) 
 	return n, nil
 }
 
-const ListCartItemsQuery = `SELECT cart_items.id, products.id, products.name, products.price, products.stock, products.created_at, cart_items.quantity
+const ListCartItemsQuery = `SELECT cart_items.id, products.id, products.name, products.price, products.stock, products.created_at, cart_items.quantity, cart_items.line_token
 FROM cart_items
 JOIN products ON products.id = cart_items.product_id
 WHERE cart_items.owner_kind = ? AND cart_items.owner_key = ?
@@ -46,6 +46,7 @@ type ListCartItemsRow struct {
 	ID CartItemID `col:"id"`
 	Product Product
 	Quantity int64 `col:"quantity"`
+	LineToken int64 `col:"line_token"`
 }
 
 func ListCartItems(ctx context.Context, q db.Querier, OwnerKind string, OwnerKey string) ([]ListCartItemsRow, error) {
@@ -69,19 +70,19 @@ func CountCartItems(ctx context.Context, q db.Querier, OwnerKind string, OwnerKe
 }
 
 const RemoveCartItemQuery = `DELETE FROM cart_items
-WHERE id = ? AND owner_kind = ? AND owner_key = ?`
+WHERE line_token = ? AND line_token > 0 AND owner_kind = ? AND owner_key = ?`
 
 type RemoveCartItemRow struct {
 }
 
 type RemoveCartItemArgs struct {
-	ID CartItemID
+	LineToken int64
 	OwnerKind string
 	OwnerKey string
 }
 
 func RemoveCartItem(ctx context.Context, q db.Querier, args RemoveCartItemArgs) (int64, error) {
-	res, err := db.Exec(ctx, q, RemoveCartItemQuery, args.ID, args.OwnerKind, args.OwnerKey)
+	res, err := db.Exec(ctx, q, RemoveCartItemQuery, args.LineToken, args.OwnerKind, args.OwnerKey)
 	if err != nil {
 		return 0, fmt.Errorf("RemoveCartItem: %w", err)
 	}

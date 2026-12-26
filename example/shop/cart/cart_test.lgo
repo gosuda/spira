@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"logos/sync"
 	"testing"
@@ -233,7 +234,13 @@ func TestRemoveItem(t *testing.T) {
 	router := testRouter(pool)
 	added := postForm(t, router, "/cart/items", formCall{values: addValues("2", "1")})
 	cookies := added.Result().Cookies()
-	removed := postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, hx: true, cookies: cookies})
+	page := getWith(t, router, "/cart", cookies)
+	match := regexp.MustCompile(`action="(/cart/items/[0-9]+/remove)"`).FindStringSubmatch(page.Body.String())
+	if len(match) != 2 {
+		t.Fatalf("cart page missing remove action: %s", page.Body.String())
+		return
+	}
+	removed := postForm(t, router, match[1], formCall{values: url.Values{}, hx: true, cookies: cookies})
 	if removed.Code != http.StatusOK {
 		t.Fatalf("remove status = %d, want 200", removed.Code)
 		return

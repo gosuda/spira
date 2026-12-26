@@ -24,6 +24,8 @@ var ErrConstraintViolation = fault.New("db.constraint_violation", fault.Conflict
 
 var ErrUnavailable = fault.New("db.unavailable", fault.Unavailable, "The database is unavailable.")
 
+var errDatabaseClosed = errors.New("sql: database is closed")
+
 func Faults() []*fault.Error {
 	return []*fault.Error{ErrUnknownDriver, ErrMissingParseTime, ErrShapeMismatch, ErrStatementFailed, ErrNullInNonOptional, ErrConstraintViolation, ErrUnavailable}
 }
@@ -51,7 +53,7 @@ func ClassifyDriverError(d Dialect, cause error) error {
 }
 
 func isConnectionFailure(err error) bool {
-	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) {
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, errDatabaseClosed) || strings.Contains(err.Error(), "sql: database is closed") {
 		return true
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {

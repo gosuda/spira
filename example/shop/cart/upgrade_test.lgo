@@ -1,0 +1,86 @@
+package cart_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+	shopdb "github.com/gosuda/spira/example/shop/db"
+	"github.com/gosuda/spira/migrate"
+)
+
+func openPre0008UpgradedPool(t *testing.T, ctx context.Context) (*db.Pool, []migrate.Step) {
+	t.Helper()
+	dsn := fmt.Sprintf("file:spira_cart_upgrade_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	pool, err := db.Open("sqlite", dsn)
+	if err != nil || pool == nil {
+		t.Fatalf("open pool: %v", err)
+		panic("unreachable")
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stopCancel()
+		if serr := pool.Stop(stopCtx); serr != nil {
+			t.Errorf("stop pool: %v", serr)
+		}
+	})
+	steps, err := migrate.Load(shopdb.FS())
+	if err != nil {
+		t.Fatalf("Load migrations: %v", err)
+	}
+	if err := migrate.Apply(ctx, pool, steps[:7]); err != nil {
+		t.Fatalf("Apply pre-0008: %v", err)
+	}
+	for _, stmt := range []string{
+		"INSERT INTO products (id, name, price, stock, created_at) VALUES (1, 'Widget', 1200, 20, '2026-01-01T00:00:00Z'), (2, 'Gadget', 2500, 20, '2026-01-01T00:00:00Z')",
+		"INSERT INTO cart_items (id, owner_kind, owner_key, product_id, quantity) VALUES (1, 'session', 'legacy-sess', 1, 2), (50, 'session', 'legacy-sess', 2, 4)",
+		"DELETE FROM cart_items WHERE id = 50",
+	} {
+		if _, err := pool.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed legacy state (%q): %v", stmt, err)
+		}
+	}
+	if err := migrate.Apply(ctx, pool, steps); err != nil {
+		t.Fatalf("Apply 0008 upgrade: %v", err)
+	}
+	return pool, steps
+}
+
+func TestUpgradeInvalidatesLegacyHighIDAndPreservesCartRows(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool, steps := openPre0008UpgradedPool(t, ctx)
+	router := testRouter(pool)
+	cookies := []*http.Cookie{{Name: "spira_cart", Value: "legacy-sess"}}
+	postForm(t, router, "/cart/items/1/remove", formCall{values: url.Values{}, cookies: cookies})
+	postForm(t, router, "/cart/items/50/remove", formCall{values: url.Values{}, cookies: cookies})
+	postForm(t, router, "/cart/items", formCall{values: addValues("2", "3"), cookies: cookies})
+	postForm(t, router, "/cart/items/50/remove", formCall{values: url.Values{}, cookies: cookies})
+	postForm(t, router, "/cart/items", formCall{values: addValues("1", "1"), cookies: cookies})
+
+	countRes := getWith(t, router, "/api/cart/count", cookies)
+	if countRes.Code != http.StatusOK || strings.TrimSpace(countRes.Body.String()) != `{"count":6}` {
+		t.Fatalf("upgraded cart count = %d %q, want 6", countRes.Code, countRes.Body.String())
+	}
+	action := regexp.MustCompile(`action="(/cart/items/[0-9]+/remove)"`)
+	page := getWith(t, router, "/cart", cookies)
+	matches := action.FindAllStringSubmatch(page.Body.String(), -1)
+	if len(matches) != 2 {
+		t.Fatalf("remove actions on upgraded cart = %v, want 2", matches)
+		return
+	}
+	postForm(t, router, matches[0][1], formCall{values: url.Values{}, cookies: cookies})
+	afterRemove := getWith(t, router, "/api/cart/count", cookies)
+	if afterRemove.Code != http.StatusOK || strings.TrimSpace(afterRemove.Body.String()) != `{"count":3}` {
+		t.Fatalf("count after fresh remove = %d %q, want 3", afterRemove.Code, afterRemove.Body.String())
+	}
+	if err := migrate.Rollback(ctx, pool, steps, 1); err != nil {
+		t.Fatalf("Rollback 0008: %v", err)
+	}
+}

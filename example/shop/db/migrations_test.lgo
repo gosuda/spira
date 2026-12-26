@@ -150,6 +150,7 @@ func TestLoadReturnsStepsInOrder(t *testing.T) {
 		"0005_create_orders",
 		"0006_create_order_lines",
 		"0007_add_order_note",
+		"0008_add_cart_line_token",
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("Load returned %d steps, want %d", len(steps), len(want))

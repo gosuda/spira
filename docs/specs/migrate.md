@@ -40,7 +40,7 @@ func Faults() []*fault.Error
 - `Apply` MUST use `name varchar(255) primary key` and `applied_at varchar(64) not null` on MySQL and SQL Server.
 - On SQL Server, `Apply` MUST create the table only when `OBJECT_ID('spira_migrations', 'U')` is null.
 - `Apply` MUST write the step name and a UTC time in RFC 3339 format when it applies a step.
-- `Apply` MUST read the applied names with `ORDER BY name`.
+- `Apply` and `Rollback` MUST sort retrieved applied names by reconstructed `.up.sql` filename order in memory so ledger collation cannot diverge from `Load`.
 - `Apply` MUST store a step name as applied only after its `up` text has run in the same transaction.
 
  ### Apply
@@ -88,10 +88,10 @@ func Faults() []*fault.Error
 
 - On SQLite, the fingerprint MUST be the sorted `sql` column of `sqlite_master`.
 - The SQLite query MUST exclude a null `sql` and a name that starts with `sqlite_`.
-- On PostgreSQL, the fingerprint MUST use `information_schema.columns` for `current_schema()`.
-- On MySQL, the fingerprint MUST use `information_schema.columns` for `database()`.
-- On SQL Server, the fingerprint MUST use `information_schema.columns` for `SCHEMA_NAME()`.
-- The fingerprint MUST sort the rows and MUST compare them as one string.
+- On PostgreSQL, the fingerprint MUST inspect column definitions (including ordinal position and type dimensions), primary/unique/foreign/check constraints, and user indexes in `current_schema()`.
+- On MySQL, the fingerprint MUST inspect column definitions (including ordinal position, `column_type`, and type dimensions), index definitions in `information_schema.statistics`, and foreign-key references in `database()`.
+- On SQL Server, the fingerprint MUST inspect column definitions (including ordinal position and type dimensions), `sys.indexes`, `sys.check_constraints`, and `sys.foreign_key_columns` in `SCHEMA_NAME()`.
+- The fingerprint MUST distinguish SQL `NULL` from an empty string, sort the rows deterministically, and compare them as one string.
 
 ### Faults
 

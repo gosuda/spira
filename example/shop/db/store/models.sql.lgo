@@ -29,6 +29,7 @@ type CartItem struct {
 	OwnerKey string `col:"owner_key"`
 	ProductID ProductID `col:"product_id"`
 	Quantity int64 `col:"quantity"`
+	LineToken int64 `col:"line_token"`
 }
 
 type OrderLine struct {
