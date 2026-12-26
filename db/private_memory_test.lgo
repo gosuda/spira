@@ -53,3 +53,57 @@ func openPlainPool(t *testing.T, dsn string) *db.Pool {
 	})
 	return pool
 }
+
+func TestPrivateMemoryHoldsTheOnlyConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool := openPlainPool(t, ":memory:")
+	if _, err := pool.ExecContext(ctx, "CREATE TABLE held (id INTEGER)"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := pool.ExecContext(ctx, "INSERT INTO held VALUES (7)"); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+
+	held, err := pool.QueryContext(ctx, "SELECT id FROM held")
+	if err != nil {
+		t.Fatalf("hold rows open: %v", err)
+		return
+	}
+	if held == nil {
+		t.Fatal("hold rows open returned no rows")
+		return
+	}
+
+	blocked, blockedCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer blockedCancel()
+	_, werr := pool.ExecContext(blocked, "INSERT INTO held VALUES (8)")
+	if werr == nil {
+		t.Fatal("a second checkout succeeded while the only connection was busy")
+	}
+	if strings.Contains(werr.Error(), "no such table") {
+		t.Fatalf("the second checkout reached a different database: %v", werr)
+	}
+
+	if cerr := held.Close(); cerr != nil {
+		t.Fatalf("release rows: %v", cerr)
+	}
+
+	after, aerr := pool.QueryContext(ctx, "SELECT id FROM held")
+	if aerr != nil {
+		t.Fatalf("read after release: %v", aerr)
+		return
+	}
+	if after == nil {
+		t.Fatal("read after release returned no rows")
+		return
+	}
+	defer func() {
+		if cerr := after.Close(); cerr != nil {
+			t.Logf("close after rows: %v", cerr)
+		}
+	}()
+	if !after.Next() {
+		t.Fatalf("the private database lost its row: %v", after.Err())
+	}
+}
