@@ -25,16 +25,17 @@ export function installSlotMover(root: ParentNode = document): void {
 	};
 
 	const move = (): void => {
-		for (let iteration = 0; iteration < 32; iteration++) {
+		// 1024 bounds one synchronous drain: a 64-deep chain needs 64 installing passes (plus a final empty pass), so this resolves it with headroom. The observer below is attached before the first move(), so if a longer chain ever hits the cap, the mutations from this drain re-trigger move() and it converges on the next observer turn.
+		for (let iteration = 0; iteration < 1024; iteration++) {
 			if (!pass()) {
 				break;
 			}
 		}
 	};
 
-	move();
 	const observer = new MutationObserver(() => {
 		move();
 	});
 	observer.observe(root, { childList: true, subtree: true });
+	move();
 }
