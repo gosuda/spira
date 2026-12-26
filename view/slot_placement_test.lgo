@@ -1,5 +1,3 @@
-//go:build stabilization
-
 package view_test
 
 import (

@@ -187,6 +187,9 @@ stabilization:
     #!/usr/bin/env bash
     set -eu
     status=0
-    logos test -race -tags stabilization -count=1 ./client ./cmd/sqlc-gen-spira ./example/shop/cart ./migrate ./orm ./view || status=1
-    pnpm --dir frontend exec vitest run --mode stabilization test/slot-order.test.ts || status=1
+    if [[ -z "${SQLC_BIN:-}" ]]; then
+        GOWORK=off go -C tools mod download
+    fi
+    logos test -race -count=1 ./client ./cmd/sqlc-gen-spira ./example/shop/cart ./migrate ./orm ./view || status=1
+    pnpm --dir frontend exec vitest run test/slot-order.test.ts || status=1
     exit "$status"
