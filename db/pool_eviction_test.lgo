@@ -1,0 +1,58 @@
+package db_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/db"
+)
+
+func TestPrivateMemoryKeepsItsIdleConnection(t *testing.T) {
+	pool := openPlainPool(t, ":memory:")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := pool.ExecContext(ctx, "CREATE TABLE kept (id INTEGER)"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	time.Sleep(80 * time.Millisecond)
+	if got := pool.Stats().Idle; got < 1 {
+		t.Fatalf("idle connections after a private memory query = %d, want at least one", got)
+	}
+}
+
+func TestFilePoolExpiresItsIdleConnection(t *testing.T) {
+	dir := t.TempDir()
+	dsn := "file:" + dir + "/evict.db"
+	pool, err := db.Open("sqlite", dsn, db.PoolOptions{
+		MaxOpenConns:    2,
+		MaxIdleConns:    2,
+		ConnMaxIdleTime: 30 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("open %q: %v", dsn, err)
+		return
+	}
+	if pool == nil {
+		t.Fatalf("open %q returned no pool", dsn)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer func() {
+		if cerr := pool.Stop(ctx); cerr != nil {
+			t.Logf("stop %q: %v", dsn, cerr)
+		}
+	}()
+	if _, err := pool.ExecContext(ctx, "CREATE TABLE evict (id INTEGER)"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if pool.Stats().Idle == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("idle connections after the idle timeout = %d, want none", pool.Stats().Idle)
+}
