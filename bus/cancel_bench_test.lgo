@@ -1,0 +1,48 @@
+package bus_test
+
+import (
+	"context"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/bus"
+)
+
+// BenchmarkSharedCancel measures how long one shared cancellation takes to
+// release every subscriber, and the publish delay a surviving reader sees
+// afterwards. It uses only the public API so the same file runs against
+// both the baseline and the candidate implementation.
+func BenchmarkSharedCancel(b *testing.B) {
+	const shape = 1024
+	for b.Loop() {
+		topic := bus.NewTopic[int](shape)
+		ctx, cancel := context.WithCancel(context.Background())
+		channels := make([]<-chan int, shape)
+		for i := range channels {
+			channels[i] = topic.Subscribe(ctx)
+		}
+		survivor := topic.Subscribe(context.Background())
+
+		start := time.Now()
+		cancel()
+		drainCtx, stopDrain := context.WithTimeout(context.Background(), 5*time.Second)
+		for _, ch := range channels {
+			select {
+			case <-ch:
+			case <-drainCtx.Done():
+				b.Fatal("a cancelled subscriber was never released")
+			}
+		}
+		stopDrain()
+		complete := time.Since(start)
+
+		published := time.Now()
+		topic.Publish(1)
+		publish := time.Since(published)
+
+		b.ReportMetric(float64(complete.Nanoseconds()), "ns/complete")
+		b.ReportMetric(float64(publish.Nanoseconds()), "ns/publish")
+		runtime.KeepAlive(survivor)
+	}
+}
