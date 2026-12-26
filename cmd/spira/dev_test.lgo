@@ -57,6 +57,63 @@ func TestWatchRestartsServerOnlyOnLgoChange(t *testing.T) {
 	}
 }
 
+func TestWatchUnreadableSubtreeKeepsReadableRestarts(t *testing.T) {
+	dir := t.TempDir()
+	fix := newStandins(dir)
+	seed := filepath.Join(dir, "shop.lgo")
+	if err := os.WriteFile(seed, []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	initialBlocked := filepath.Join(dir, "initially-unreadable")
+	if err := os.Mkdir(initialBlocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(initialBlocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(initialBlocked, 0o755); err != nil {
+			t.Errorf("restore initial unreadable directory: %v", err)
+		}
+	})
+	watched := filepath.Join(dir, "data")
+	if err := os.Mkdir(watched, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(watched, "hidden.lgo"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := spira.Loop{ServerCmd: fix.serverCmd, FrontendCmd: fix.frontendCmd, Root: dir, Interval: 20 * time.Millisecond}
+	ctx, cancel := context.WithCancel(context.Background())
+	scenario := func(sctx context.Context) error {
+		if err := await(sctx, "first server start beside an unreadable subtree", backstop(t), func() bool { return fix.count() == 1 }); err != nil {
+			return err
+		}
+		if err := os.Chmod(watched, 0); err != nil {
+			return err
+		}
+		defer func() {
+			if err := os.Chmod(watched, 0o755); err != nil {
+				t.Errorf("restore watched directory: %v", err)
+			}
+		}()
+		if err := settle(sctx, "no false deletion while subtree is unreadable", cfg.Interval, func() bool { return fix.count() != 1 }); err != nil {
+			return err
+		}
+		if err := touchLater(seed); err != nil {
+			return err
+		}
+		if err := await(sctx, "restart after readable source change", backstop(t), func() bool { return fix.count() == 2 }); err != nil {
+			return err
+		}
+		cancel()
+		return nil
+	}
+	if err := driveWatch(ctx, cfg, scenario); err != nil {
+		t.Fatalf("watch loop: %v", err)
+	}
+}
+
 func TestWatchRestartsOnSizeOnlyChange(t *testing.T) {
 	dir := t.TempDir()
 	fix := newStandins(dir)

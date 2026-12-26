@@ -259,3 +259,29 @@ func assertContains(t *testing.T, dir string, rel string, want string) {
 		return
 	}
 }
+
+func TestRunNewExistingWritableTargetWithoutWritableParent(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "app")
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(parent, 0o755); err != nil {
+			t.Errorf("restore parent permissions: %v", err)
+		}
+	})
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := spira.RunNew([]string{"-spira-dir", root, dir, "example.com/demo"}); err != nil {
+		t.Fatalf("RunNew(existing writable target): %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+		t.Fatalf("generated go.mod: %v", err)
+	}
+}
