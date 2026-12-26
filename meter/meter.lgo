@@ -15,6 +15,9 @@ import (
 
 const maxSeries = 1000
 
+// overflowKey is the key for the overflow series; a label key can never start with that byte.
+const overflowKey = "\x00meter-overflow"
+
 const labelKeyBytes = 128
 
 type metricKind int
@@ -208,11 +211,8 @@ func (m *metric) withKey(values []string, key []byte) int {
 			idx, _ = st.Set(string(key), newSeries(m, slices.Clone(values)))
 			return
 		}
-		overflow := m.overflowValues()
-		var scratch [labelKeyBytes]byte
-		fallback := appendLabelKey(scratch[:0], overflow)
-		if idx, found = st.Index(string(fallback)); !found {
-			idx, _ = st.Set(string(fallback), newSeries(m, overflow))
+		if idx, found = st.Index(overflowKey); !found {
+			idx, _ = st.Set(overflowKey, newSeries(m, m.overflowValues()))
 		}
 	})
 	return idx
