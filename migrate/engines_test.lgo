@@ -302,6 +302,23 @@ func TestEngineCheckReversibleMSSQLIndexIdentity(t *testing.T) {
 	requireEngineNotReversible(t, migrate.CheckReversible(ctx, pool, steps), "0003_idx_identity")
 }
 
+func TestEngineCheckReversibleMSSQLSystemNamedConstraint(t *testing.T) {
+	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	steps := []migrate.Step{
+		{Name: "0001_system_named_base", Up: "CREATE TABLE rev_system_named (id BIGINT PRIMARY KEY)", Down: "DROP TABLE rev_system_named"},
+		{Name: "0002_system_named_rebuild", Up: "ALTER TABLE rev_system_named ADD note NVARCHAR(40) NULL", Down: "EXEC('DROP TABLE rev_system_named; CREATE TABLE rev_system_named (id BIGINT PRIMARY KEY)')"},
+	}
+	if err := migrate.CheckReversible(ctx, pool, steps); err != nil {
+		t.Fatalf("CheckReversible(system-named constraint) = %v", err)
+		return
+	}
+}
+
 func TestEngineCheckReversibleMSSQLIndexCreationOrder(t *testing.T) {
 	pool := engineScratchPool(t, "sqlserver", "SPIRA_TEST_MSSQL_DSN")
 	if pool == nil {
