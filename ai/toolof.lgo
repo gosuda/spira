@@ -163,14 +163,14 @@ func DecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
 		if filled {
 			return nil
 		}
-		return recodeToolFieldValue[F](dst, v, at)
+		return RecodeToolFieldValue[F](dst, v, at)
 	}
 }
 
-func recodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
+func RecodeToolFieldValue[F any](dst *(F), v jsontext.Value, at string) error {
 	const switch F {
 	case ~[]string:
-		if err := rejectNullArrayItems(v); err != nil {
+		if err := RejectNullArrayItems(v); err != nil {
 			return fmt.Errorf("field %q: %w", at, err)
 		}
 	}
@@ -511,7 +511,7 @@ func stripLeadingZeros(digits string) string {
 
 func toolFillSlice(dst any, v jsontext.Value) (bool, error) {
 	if toolRequiredSlice(dst) {
-		if err := rejectNullArrayItems(v); err != nil {
+		if err := RejectNullArrayItems(v); err != nil {
 			return true, err
 		}
 	}
@@ -537,7 +537,7 @@ func toolRequiredSlice(dst any) bool {
 	return false
 }
 
-func rejectNullArrayItems(v jsontext.Value) error {
+func RejectNullArrayItems(v jsontext.Value) error {
 	var items []jsontext.Value
 	if err := json.Unmarshal([]byte(v), &items); err != nil {
 		return nil
@@ -653,7 +653,7 @@ func toolWrapOptionSlice[E any](dst *rt.Option[[]E], v jsontext.Value) (bool, er
 		*dst = rt.Option[[]E]{}
 		return true, nil
 	}
-	if err := rejectNullArrayItems(v); err != nil {
+	if err := RejectNullArrayItems(v); err != nil {
 		return true, err
 	}
 	var e []E
