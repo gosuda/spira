@@ -118,7 +118,7 @@ sql:
             items: {type: Item, key: id, key_type: ItemID, version: version}
 `, strconv.Quote(filepath.Join(filepath.Dir(dir), "sqlc-gen-spira")))
 	os.WriteFile(filepath.Join(dir, "sqlc.yaml"), []byte(config), 0o644)?
-	cmd := exec.CommandContext(ctx, "go", "-C", filepath.Join(root, "tools"), "tool", "sqlc", "generate", "-f", filepath.Join(dir, "sqlc.yaml"))
+	cmd := newSQLcCommand(ctx, filepath.Join(root, "tools"), "generate", "-f", filepath.Join(dir, "sqlc.yaml"))
 	cmd.Dir = root
 	err := runSQLcSQLiteCommand(cmd)
 	files := filepath.Glob(filepath.Join(dir, "generated", "*.lgo"))?

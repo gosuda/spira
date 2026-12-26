@@ -2,6 +2,7 @@ logos_root := env_var_or_default("LOGOS_ROOT", "/home/alpha/repos-devtool/LoGOs/
 upstream_go := env_var_or_default("UPSTREAM_GO", "/home/linuxbrew/.linuxbrew/bin/go")
 
 export GOROOT := logos_root
+export GOPATH := env_var_or_default("GOPATH", home_directory() / "go")
 export GOTOOLCHAIN := "local"
 export PATH := justfile_directory() / "bin:" + logos_root / "bin:" + env_var("PATH")
 
@@ -17,9 +18,16 @@ test:
     logos test -count=1 ./...
 
 sql:
+    #!/usr/bin/env bash
+    set -euo pipefail
     logos mod download github.com/gosuda/spira
     logos build -o bin/sqlc-gen-spira github.com/gosuda/spira/cmd/sqlc-gen-spira
-    GOWORK=off go -C tools tool sqlc generate -f "$PWD/sqlc.yaml"
+    if [[ -n "${SQLC_BIN:-}" ]]; then
+        sqlc=("$SQLC_BIN")
+    else
+        sqlc=(env GOWORK=off go -C tools tool sqlc)
+    fi
+    "${sqlc[@]}" generate -f "$PWD/sqlc.yaml"
 
 sql-check:
     #!/usr/bin/env bash
@@ -63,10 +71,20 @@ sql-check:
     done < "$scratch/sql-inputs"
 
     export GOWORK=off
-    go -C "$scratch/tools" tool sqlc vet -f "$scratch/sqlc.yaml"
+    if [[ -n "${SQLC_BIN:-}" ]]; then
+        sqlc=("$SQLC_BIN")
+    else
+        sqlc=(env GOWORK=off go -C "$scratch/tools" tool sqlc)
+    fi
+    "${sqlc[@]}" vet -f "$scratch/sqlc.yaml"
     logos build -mod=readonly -modfile="$scratch/go.mod" -o "$scratch/sqlc-gen-spira" github.com/gosuda/spira/cmd/sqlc-gen-spira
     test -x "$scratch/sqlc-gen-spira"
-    PATH="$scratch:$PATH" go -C "$scratch/tools" tool sqlc generate -f "$scratch/sqlc.yaml"
+    if [[ -n "${SQLC_BIN:-}" ]]; then
+        sqlc=("$SQLC_BIN")
+    else
+        sqlc=(env GOWORK=off go -C "$scratch/tools" tool sqlc)
+    fi
+    PATH="$scratch:$PATH" "${sqlc[@]}" generate -f "$scratch/sqlc.yaml"
     diff -qr --no-dereference -- db/store "$scratch/db/store"
 
 web:

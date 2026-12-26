@@ -64,7 +64,7 @@ func configureSQLcSQLite(ctx context.Context, root string, dir string) error {
 }
 
 func generateSQLcSQLite(ctx context.Context, dir string) error {
-	cmd := exec.CommandContext(ctx, "go", "tool", "sqlc", "generate", "-f", "../sqlc.yaml")
+	cmd := newSQLcCommand(ctx, filepath.Join(dir, "tools"), "generate", "-f", "../sqlc.yaml")
 	cmd.Dir = filepath.Join(dir, "tools")
 	cmd.Env = append(cmd.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return runSQLcSQLiteCommand(cmd)
@@ -78,4 +78,44 @@ func runSQLcSQLiteCommand(cmd *exec.Cmd) error {
 		return fmt.Errorf("%v in %s: %w\n%s", cmd.Args, cmd.Dir, err, out)
 	}
 	return nil
+}
+
+func sqlcCommandArgs(toolsDir string, args ...string) []string {
+	if sqlcBin := os.Getenv("SQLC_BIN"); sqlcBin != "" {
+		return append([]string{sqlcBin}, args...)
+	}
+	return append([]string{"go", "-C", toolsDir, "tool", "sqlc"}, args...)
+}
+
+func newSQLcCommand(ctx context.Context, toolsDir string, args ...string) *exec.Cmd {
+	argv := sqlcCommandArgs(toolsDir, args...)
+	return exec.CommandContext(ctx, argv[0], argv[1:]...)
+}
+
+func TestNewSQLcCommandIgnoresAmbientSQLc(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatalf("create fake sqlc directory: %v", err)
+		return
+	}
+	fake := filepath.Join(bin, "sqlc")
+	script := []byte("#!/bin/sh\nexit 99\n")
+	if err := os.WriteFile(fake, script, 0o755); err != nil {
+		t.Fatalf("write fake sqlc: %v", err)
+		return
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SQLC_BIN", "")
+	cmd := newSQLcCommand(t.Context(), filepath.Join(t.TempDir(), "tools"), "version")
+	if cmd.Args[0] != "go" {
+		t.Fatalf("ambient sqlc selected command %q; want source-pinned go tool", cmd.Args[0])
+		return
+	}
+	pinned := filepath.Join(bin, "pinned-sqlc")
+	t.Setenv("SQLC_BIN", pinned)
+	cmd = newSQLcCommand(t.Context(), filepath.Join(t.TempDir(), "tools"), "version")
+	if cmd.Args[0] != pinned {
+		t.Fatalf("explicit SQLC_BIN selected command %q; want %q", cmd.Args[0], pinned)
+		return
+	}
 }

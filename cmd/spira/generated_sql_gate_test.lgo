@@ -46,6 +46,33 @@ func TestGeneratedSQLCheckRejectsDriftWithoutRewriting(t *testing.T) {
 	})
 }
 
+func TestGeneratedSQLCheckIgnoresAmbientSQLc(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "app")
+	if err := spira.RunNew([]string{"-spira-dir", spiraRoot(t), dir, "example.com/demo"}); err != nil {
+		t.Fatalf("RunNew: %v", err)
+		return
+	}
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatalf("create fake sqlc directory: %v", err)
+		return
+	}
+	fake := filepath.Join(bin, "sqlc")
+	script := []byte("#!/bin/sh\necho incompatible ambient sqlc >&2\nexit 99\n")
+	if err := os.WriteFile(fake, script, 0o755); err != nil {
+		t.Fatalf("write fake sqlc: %v", err)
+		return
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, recipe := range []string{"sql", "sql-check"} {
+		status, out := runGeneratedSQLRecipe(t, dir, recipe)
+		if status != 0 {
+			t.Fatalf("just %s with an incompatible ambient sqlc: exit %d\n%s", recipe, status, out)
+			return
+		}
+	}
+}
+
 const rawSQLFeature = `package home
 
 import (

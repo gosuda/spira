@@ -33,7 +33,7 @@ func runPostgresGeneratedStore(ctx context.Context, dir string) error {
 	buildPlugin := exec.CommandContext(ctx, "logos", "build", "-o", plugin, "./cmd/sqlc-gen-spira")
 	runPostgresRuntimeCommand(buildPlugin, root)?
 
-	generate := exec.CommandContext(ctx, "go", "tool", "sqlc", "generate", "-f", "../sqlc.yaml")
+	generate := newSQLcCommand(ctx, filepath.Join(dir, "tools"), "generate", "-f", "../sqlc.yaml")
 	generate.Env = append(generate.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	runPostgresRuntimeCommand(generate, filepath.Join(dir, "tools"))?
 

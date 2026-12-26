@@ -78,7 +78,7 @@ func readSQLcVersionCases() ([]sqlcVersionCase, error) {
 
 func exerciseSQLcVersionCase(ctx context.Context, root string, dir string, tc sqlcVersionCase) error {
 	writeSQLcVersionInput(dir, tc)?
-	cmd := exec.CommandContext(ctx, "go", "-C", filepath.Join(root, "tools"), "tool", "sqlc", "generate", "-f", filepath.Join(dir, "sqlc.yaml"))
+	cmd := newSQLcCommand(ctx, filepath.Join(root, "tools"), "generate", "-f", filepath.Join(dir, "sqlc.yaml"))
 	cmd.Dir = root
 	cmd.Env = append(cmd.Environ(), "SQLCEXPERIMENT=")
 	err := runSQLcSQLiteCommand(cmd)
