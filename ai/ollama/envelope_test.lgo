@@ -1,0 +1,31 @@
+package ollama_test
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/gosuda/spira/ai"
+	"github.com/gosuda/spira/ai/ollama"
+)
+
+func TestEmbedClassifiesA200ErrorEnvelope(t *testing.T) {
+	rec := &recorder{}
+	srv := rec.serve(t, http.StatusOK, "application/json", `{"error":"model not loaded"}`)
+	_, err := testClient(srv).Embed(t.Context(), []string{"first"})
+	if err == nil || !errors.Is(err, ollama.ErrProviderError) {
+		t.Fatalf("err = %v, want the provider error for a 200 envelope", err)
+	}
+}
+
+func TestChatClassifiesA200ErrorEnvelope(t *testing.T) {
+	rec := &recorder{}
+	srv := rec.serve(t, http.StatusOK, "application/json", `{"error":"model not loaded"}`)
+	_, err := testClient(srv).Chat(context.Background(), ai.Request{
+		Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}},
+	})
+	if err == nil || !errors.Is(err, ollama.ErrProviderError) {
+		t.Fatalf("err = %v, want the provider error for a 200 envelope", err)
+	}
+}
