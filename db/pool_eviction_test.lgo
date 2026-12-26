@@ -15,7 +15,7 @@ func TestPrivateMemoryKeepsItsIdleConnection(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, "CREATE TABLE kept (id INTEGER)"); err != nil {
 		t.Fatalf("create table: %v", err)
 	}
-	time.Sleep(80 * time.Millisecond)
+	if err := pause(ctx, 80*time.Millisecond); err != nil { t.Fatalf("wait for the idle poll: %v", err) }
 	if got := pool.Stats().Idle; got < 1 {
 		t.Fatalf("idle connections after a private memory query = %d, want at least one", got)
 	}
@@ -52,7 +52,7 @@ func TestFilePoolExpiresItsIdleConnection(t *testing.T) {
 		if pool.Stats().Idle == 0 {
 			return
 		}
-		time.Sleep(20 * time.Millisecond)
+		if err := pause(ctx, 20*time.Millisecond); err != nil { t.Fatalf("wait for eviction: %v", err) }
 	}
 	t.Fatalf("idle connections after the idle timeout = %d, want none", pool.Stats().Idle)
 }
@@ -108,5 +108,16 @@ func TestCancelledCheckoutReturnsPromptly(t *testing.T) {
 	}()
 	if !after.Next() {
 		t.Fatalf("the private database lost its row: %v", after.Err())
+	}
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

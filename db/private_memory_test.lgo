@@ -33,6 +33,13 @@ func TestSharedMemoryPoolKeepsItsWiderLimit(t *testing.T) {
 	}
 }
 
+func TestFragmentDoesNotShareAPrivateMemoryDatabase(t *testing.T) {
+	pool := openPlainPool(t, "file::memory:#?cache=shared")
+	if got := pool.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("max open connections for file::memory:#?cache=shared with a fragment = %d, want 1", got)
+	}
+}
+
 func openPlainPool(t *testing.T, dsn string) *db.Pool {
 	t.Helper()
 	pool, err := db.Open("sqlite", dsn)

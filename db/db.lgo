@@ -189,8 +189,8 @@ func isPrivateMemorySQLite(d Dialect, dsn string) bool {
 	if !strings.HasPrefix(dsn, "file:") {
 		return true
 	}
-	_, query, _ := strings.Cut(dsn, "?")
-	query, _, _ = strings.Cut(query, "#")
+	withoutFragment, _, _ := strings.Cut(dsn, "#")
+	_, query, _ := strings.Cut(withoutFragment, "?")
 	params, err := url.ParseQuery(query)
 	if err != nil {
 		return true
