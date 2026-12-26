@@ -67,7 +67,7 @@ func RouteSchema[In any]() schema.Schema {
 			wire = f.Name
 		}
 		if wire != "" {
-			found, ok := schema.FieldOf[f.Type](any(&val.[f]))
+			found, ok := RouteFieldSchema[f.Type](&val.[f], source)
 			if ok {
 				obj.Fields = append(obj.Fields, schema.Field{Name: f.Name, Wire: wire, Source: source, Schema: &schema.Node{Value: found}})
 			} else {
@@ -79,6 +79,31 @@ func RouteSchema[In any]() schema.Schema {
 		panic(fmt.Sprintf("schema: %T.%s: unsupported type", val, unsupported))
 	}
 	return obj
+}
+
+func RouteFieldSchema[F any](dst *(F), source string) (schema.Schema, bool) {
+	const if comptime.IsStruct[F]() {
+		if source == "body" && BindJSONEmptyStructOption[F](dst) {
+			return RouteOptionValueSchema[F](dst)
+		}
+	}
+	return schema.FieldOf[F](any(dst))
+}
+
+func RouteOptionValueSchema[F any](dst *(F)) (schema.Schema, bool) {
+	var inner schema.Schema
+	ok := false
+	const if comptime.IsStruct[F]() {
+		const for _, f := range comptime.Fields[F]() {
+			const if f.Name == "Value" {
+				inner, ok = schema.FieldOf[f.Type](any(&dst.[f]))
+			}
+		}
+	}
+	if !ok {
+		return nil, false
+	}
+	return schema.Optional{Items: &schema.Node{Value: inner}}, true
 }
 
 func (r *Router) Describe(method string, pattern string, doc Doc) {
