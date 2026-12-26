@@ -1,0 +1,412 @@
+package anthropic_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/gosuda/spira/ai"
+	"github.com/gosuda/spira/ai/anthropic"
+	"github.com/gosuda/spira/resilience"
+)
+
+const (
+	budgetAttemptTimeout = 2 * time.Second
+	budgetRetryCap       = 8 * time.Second
+	budgetSlowHead       = 5 * time.Second
+)
+
+type budgetCase struct {
+	okType   string
+	okBody   string
+	wantID   string
+	wantText string
+}
+
+type budgetOutcome struct {
+	reply ai.Reply
+	err   error
+}
+
+type budgetRun func(*anthropic.Client, context.Context) (ai.Reply, error)
+
+func runAttempt(run budgetRun, c *anthropic.Client, ctx context.Context) budgetOutcome {
+	reply, err := run(c, ctx)
+	if err != nil {
+		return budgetOutcome{err: err}
+	}
+	return budgetOutcome{reply: reply}
+}
+
+type budgetServer struct {
+	rec        *recorder
+	okType     string
+	okBody     string
+	delay      time.Duration
+	retryAfter string
+	release    chan struct{}
+}
+
+func budgetRequest() ai.Request {
+	return ai.Request{Model: "claude-opus-5-5", MaxTokens: 1024, Messages: []ai.Message{userTurn("hi")}}
+}
+
+func runBudgetChat(c *anthropic.Client, ctx context.Context) (ai.Reply, error) {
+	return c.Chat(ctx, budgetRequest())
+}
+
+func runBudgetStream(c *anthropic.Client, ctx context.Context) (ai.Reply, error) {
+	return ai.Collect(c.Stream(ctx, budgetRequest()))
+}
+
+func budgetCases(t *testing.T) (budgetCase, budgetCase) {
+	t.Helper()
+	chat := budgetCase{
+		okType:   "application/json",
+		okBody:   fixture(t, "message-response.json"),
+		wantID:   "msg_013Zva2CMHLNnXjNJJKqJ2EF",
+		wantText: "Hi! My name is Claude.",
+	}
+	stream := budgetCase{
+		okType:   "text/event-stream",
+		okBody:   fixture(t, "stream-plain.txt"),
+		wantID:   "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY",
+		wantText: "Hello!",
+	}
+	return chat, stream
+}
+
+func checkBudgetReply(t *testing.T, tc budgetCase, reply ai.Reply) {
+	t.Helper()
+	if reply.ID != tc.wantID {
+		t.Fatalf("reply id = %q, want %q", reply.ID, tc.wantID)
+	}
+	if _, text := partTexts(reply.Message.Parts); text != tc.wantText {
+		t.Fatalf("reply text = %q, want %q", text, tc.wantText)
+	}
+}
+
+func (s *budgetServer) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("server read: %v", err)
+		}
+		n, ok := s.rec.admit(r, string(raw))
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if s.retryAfter != "" && n == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", s.retryAfter)
+			w.WriteHeader(http.StatusTooManyRequests)
+			if _, err := io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`); err != nil {
+				t.Errorf("server write: %v", err)
+			}
+			return
+		}
+		if s.delay > 0 {
+			select {
+			case <-time.After(s.delay):
+			case <-r.Context().Done():
+				return
+			case <-s.release:
+				return
+			}
+		}
+		w.Header().Set("Content-Type", s.okType)
+		if _, err := io.WriteString(w, s.okBody); err != nil {
+			t.Errorf("server write: %v", err)
+		}
+	})
+}
+
+func budgetClient(t *testing.T, plan *budgetServer, policy resilience.Policy) *anthropic.Client {
+	t.Helper()
+	srv := httptest.NewTestServer(t, plan.handler(t))
+	client := srv.Client()
+	baseURL := srv.URL
+	if plan.release != nil {
+		t.Cleanup(func() { close(plan.release) })
+	}
+	return &anthropic.Client{BaseURL: baseURL, Key: "test-key", HTTP: client, Policy: policy}
+}
+
+func budgetPending(result chan budgetOutcome) error {
+	select {
+	case out := <-result:
+		return errors.Join(fmt.Errorf("call finished early: reply id %q", out.reply.ID), out.err)
+	default:
+		return nil
+	}
+}
+
+func budgetOutcomeNow(t *testing.T, result chan budgetOutcome) budgetOutcome {
+	t.Helper()
+	select {
+	case out := <-result:
+		return out
+	default:
+		t.Fatal("attempt did not finish")
+	}
+	return budgetOutcome{}
+}
+
+func assertNonpositiveTimeoutImmediate(t *testing.T, tc budgetCase, run budgetRun, timeout time.Duration) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		plan := &budgetServer{rec: rec, okType: tc.okType, okBody: tc.okBody}
+		c := budgetClient(t, plan, resilience.Policy{Timeout: timeout})
+		start := time.Now()
+		reply, err := run(c, t.Context())
+		if err != nil {
+			t.Fatalf("timeout %v against an immediate reply: %v", timeout, err)
+		}
+		checkBudgetReply(t, tc, reply)
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("immediate reply at timeout %v took %v of fake time, want 0", timeout, elapsed)
+		}
+		if got := rec.count(); got != 1 {
+			t.Fatalf("requests = %d, want exactly the one immediate attempt", got)
+		}
+	})
+}
+
+func assertCallerDeadlineWins(t *testing.T, tc budgetCase, run budgetRun) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		plan := &budgetServer{rec: rec, okType: tc.okType, okBody: tc.okBody, delay: budgetSlowHead, release: make(chan struct{})}
+		c := budgetClient(t, plan, resilience.Policy{Timeout: 10 * time.Second, Retry: resilience.Retry{Attempts: 3, Base: time.Millisecond, Max: 2 * time.Millisecond}})
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancel()
+		result := make(chan budgetOutcome, 1)
+		start := time.Now()
+		if err := func() error {
+			go group (t.Context()) {
+				go {
+					result <- runAttempt(run, c, ctx)
+				}
+				synctest.Wait()
+				if got := rec.count(); got != 1 {
+					t.Errorf("requests before caller deadline = %d, want 1", got)
+				}
+				if err := budgetPending(result); err != nil {
+					return err
+				}
+				time.Sleep(200 * time.Millisecond)
+				synctest.Wait()
+			}
+			return nil
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		out := budgetOutcomeNow(t, result)
+		if !errors.Is(out.err, context.DeadlineExceeded) {
+			t.Fatalf("caller deadline err = %v, want context.DeadlineExceeded", out.err)
+		}
+		if errors.Is(out.err, resilience.ErrTimeout) {
+			t.Fatalf("caller deadline was reported as the attempt timeout: %v", out.err)
+		}
+		if elapsed := time.Since(start); elapsed != 200*time.Millisecond {
+			t.Fatalf("ended after %v, want the 200ms caller deadline", elapsed)
+		}
+		if got := rec.count(); got != 1 {
+			t.Fatalf("requests = %d, want no retry after the caller deadline", got)
+		}
+	})
+}
+
+func assertAttemptTimeoutInterrupts(t *testing.T, tc budgetCase, run budgetRun) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		plan := &budgetServer{rec: rec, okType: tc.okType, okBody: tc.okBody, delay: budgetSlowHead, release: make(chan struct{})}
+		c := budgetClient(t, plan, resilience.Policy{Timeout: 300 * time.Millisecond})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		result := make(chan budgetOutcome, 1)
+		start := time.Now()
+		if err := func() error {
+			go group (t.Context()) {
+				go {
+					result <- runAttempt(run, c, ctx)
+				}
+				synctest.Wait()
+				if got := rec.count(); got != 1 {
+					t.Errorf("requests before attempt timeout = %d, want 1", got)
+				}
+				if err := budgetPending(result); err != nil {
+					return err
+				}
+				time.Sleep(300 * time.Millisecond)
+				synctest.Wait()
+			}
+			return nil
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		out := budgetOutcomeNow(t, result)
+		if !errors.Is(out.err, resilience.ErrTimeout) {
+			t.Fatalf("slow head err = %v, want the attempt timeout", out.err)
+		}
+		if elapsed := time.Since(start); elapsed != 300*time.Millisecond {
+			t.Fatalf("ended after %v, want the 300ms attempt timeout", elapsed)
+		}
+		if got := rec.count(); got != 1 {
+			t.Fatalf("requests = %d, want exactly the interrupted attempt", got)
+		}
+	})
+}
+
+func assertCappedRetryAfterFreshAttempt(t *testing.T, tc budgetCase, run budgetRun) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		plan := &budgetServer{rec: rec, okType: tc.okType, okBody: tc.okBody, retryAfter: "30"}
+		c := budgetClient(t, plan, resilience.Policy{Timeout: budgetAttemptTimeout, Retry: resilience.Retry{Attempts: 2, Base: 0, Max: budgetRetryCap}})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		result := make(chan budgetOutcome, 1)
+		start := time.Now()
+		if err := func() error {
+			go group (t.Context()) {
+				go {
+					result <- runAttempt(run, c, ctx)
+				}
+				synctest.Wait()
+				if got := rec.count(); got != 1 {
+					t.Errorf("requests before the advertised hold = %d, want 1", got)
+				}
+				if err := budgetPending(result); err != nil {
+					return err
+				}
+				time.Sleep(budgetAttemptTimeout)
+				synctest.Wait()
+				if got := rec.count(); got != 1 {
+					return fmt.Errorf("requests at the attempt timeout = %d, want 1 while the capped hold runs", got)
+				}
+				if err := budgetPending(result); err != nil {
+					return err
+				}
+				time.Sleep(budgetRetryCap - budgetAttemptTimeout)
+				synctest.Wait()
+			}
+			return nil
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		out := budgetOutcomeNow(t, result)
+		if out.err != nil {
+			t.Fatalf("fresh attempt after the capped hold: %v", out.err)
+		}
+		checkBudgetReply(t, tc, out.reply)
+		if elapsed := time.Since(start); elapsed != budgetRetryCap {
+			t.Fatalf("ended after %v, want the capped %v hold, not the advertised 30s", elapsed, budgetRetryCap)
+		}
+		if got := rec.count(); got != 2 {
+			t.Fatalf("requests = %d, want the rejected attempt and its fresh retry", got)
+		}
+	})
+}
+
+func assertCancelDuringRetryAfterHold(t *testing.T, tc budgetCase, run budgetRun) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		rec := &recorder{}
+		plan := &budgetServer{rec: rec, okType: tc.okType, okBody: tc.okBody, retryAfter: "30"}
+		c := budgetClient(t, plan, resilience.Policy{Timeout: budgetAttemptTimeout, Retry: resilience.Retry{Attempts: 2, Base: 0, Max: budgetRetryCap}})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		result := make(chan budgetOutcome, 1)
+		start := time.Now()
+		if err := func() error {
+			go group (t.Context()) {
+				go {
+					result <- runAttempt(run, c, ctx)
+				}
+				synctest.Wait()
+				if got := rec.count(); got != 1 {
+					t.Errorf("requests before cancelling the hold = %d, want 1", got)
+				}
+				if err := budgetPending(result); err != nil {
+					return err
+				}
+				cancel()
+			}
+			return nil
+		}(); err != nil {
+			t.Fatal(err)
+		}
+		out := budgetOutcomeNow(t, result)
+		if !errors.Is(out.err, context.Canceled) {
+			t.Fatalf("cancelled hold err = %v, want context.Canceled", out.err)
+		}
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("ended after %v, want cancellation at the start of the hold", elapsed)
+		}
+		if got := rec.count(); got != 1 {
+			t.Fatalf("requests = %d, want no second request after cancelling the hold", got)
+		}
+	})
+}
+
+func TestAttemptBudgetNonpositiveTimeoutImmediateSuccess(t *testing.T) {
+	chat, stream := budgetCases(t)
+	for _, timeout := range []time.Duration{0, -time.Second} {
+		t.Run(fmt.Sprintf("Chat timeout %v", timeout), func(t *testing.T) {
+			assertNonpositiveTimeoutImmediate(t, chat, runBudgetChat, timeout)
+		})
+		t.Run(fmt.Sprintf("Stream timeout %v", timeout), func(t *testing.T) {
+			assertNonpositiveTimeoutImmediate(t, stream, runBudgetStream, timeout)
+		})
+	}
+}
+
+func TestAttemptBudgetCallerDeadlineWins(t *testing.T) {
+	chat, stream := budgetCases(t)
+	t.Run("Chat", func(t *testing.T) {
+		assertCallerDeadlineWins(t, chat, runBudgetChat)
+	})
+	t.Run("Stream", func(t *testing.T) {
+		assertCallerDeadlineWins(t, stream, runBudgetStream)
+	})
+}
+
+func TestAttemptBudgetPositiveTimeoutInterruptsSlowHeaders(t *testing.T) {
+	chat, stream := budgetCases(t)
+	t.Run("Chat", func(t *testing.T) {
+		assertAttemptTimeoutInterrupts(t, chat, runBudgetChat)
+	})
+	t.Run("Stream", func(t *testing.T) {
+		assertAttemptTimeoutInterrupts(t, stream, runBudgetStream)
+	})
+}
+
+func TestAttemptBudgetCappedRetryAfterWaitsOutsideAttemptTimeout(t *testing.T) {
+	chat, stream := budgetCases(t)
+	t.Run("Chat", func(t *testing.T) {
+		assertCappedRetryAfterFreshAttempt(t, chat, runBudgetChat)
+	})
+	t.Run("Stream", func(t *testing.T) {
+		assertCappedRetryAfterFreshAttempt(t, stream, runBudgetStream)
+	})
+}
+
+func TestAttemptBudgetCancelDuringRetryAfterHold(t *testing.T) {
+	chat, stream := budgetCases(t)
+	t.Run("Chat", func(t *testing.T) {
+		assertCancelDuringRetryAfterHold(t, chat, runBudgetChat)
+	})
+	t.Run("Stream", func(t *testing.T) {
+		assertCancelDuringRetryAfterHold(t, stream, runBudgetStream)
+	})
+}
