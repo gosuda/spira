@@ -299,10 +299,38 @@ func publishProject(stage string, dst string) error {
 }
 
 func renameNoClobber(stage string, dst string) error {
-	if err := unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE); err != nil {
+	if err := publishFreshWithRename(stage, dst, renameNoClobberRaw); err != nil {
 		return fmt.Errorf("spira: publish %s: %w", dst, err)
 	}
 	return nil
+}
+
+func renameNoClobberRaw(stage string, dst string) error {
+	return unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+}
+
+func publishFreshWithRename(stage string, dst string, rename func(string, string) error) error {
+	err := rename(stage, dst)
+	if err == nil {
+		return nil
+	}
+	if !renameNoReplaceUnsupported(err) {
+		return err
+	}
+	if mkErr := os.Mkdir(dst, 0o755); mkErr != nil {
+		return fmt.Errorf("create exclusive target after unsupported no-replace rename: %w", mkErr)
+	}
+	if moveErr := moveEntriesWithRollback(stage, dst); moveErr != nil {
+		if rmErr := os.Remove(dst); rmErr != nil && !os.IsNotExist(rmErr) {
+			return errors.Join(moveErr, fmt.Errorf("spira: remove empty %s: %w", dst, rmErr))
+		}
+		return moveErr
+	}
+	return nil
+}
+
+func renameNoReplaceUnsupported(err error) bool {
+	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP)
 }
 
 type publishPlan struct {
