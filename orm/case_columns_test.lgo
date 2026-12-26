@@ -21,6 +21,70 @@ func TestMSSQLColumnIdentityPreservesCase(t *testing.T) {
 			t.Fatalf("%T column identity distinguishes %q and %q", dialect, upper, lower)
 		}
 	}
+	if upper, lower := orm.CanonicalColumnIDForTest(db.SQLite{}, "Ä"), orm.CanonicalColumnIDForTest(db.SQLite{}, "ä"); upper == lower {
+		t.Fatalf("SQLite column identity folds non-ASCII %q and %q together", upper, lower)
+	}
+	if upper, lower := orm.CanonicalColumnIDForTest(db.SQLite{}, "Äbc"), orm.CanonicalColumnIDForTest(db.SQLite{}, "ÄBC"); upper != lower {
+		t.Fatalf("SQLite column identity distinguishes ASCII case in %q and %q", upper, lower)
+	}
+}
+
+type sqliteNonASCIICaseItem struct {
+	ID      itemID `col:"id"`
+	Upper   string `col:"Ä"`
+	Lower   string `col:"ä"`
+	Version int64  `col:"version"`
+}
+
+func TestSQLiteDistinctNonASCIIColumns(t *testing.T) {
+	pool := sqlitePool(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := exec(ctx, pool, `CREATE TABLE orm_non_ascii_items (id INTEGER PRIMARY KEY, "Ä" TEXT NOT NULL, "ä" TEXT NOT NULL, version INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+		return
+	}
+	tbl := orm.Table[sqliteNonASCIICaseItem, itemID]{Name: "orm_non_ascii_items", Key: "id", Version: "version"}
+	_, err := orm.InSession[int](ctx, pool, func(s *orm.Session) (int, error) {
+		orm.Add[sqliteNonASCIICaseItem, itemID](s, tbl, &sqliteNonASCIICaseItem{ID: 1, Upper: "capital", Lower: "small"})
+		return 0, nil
+	})
+	if err != nil {
+		t.Fatalf("insert non-ASCII columns: %v", err)
+		return
+	}
+	_, err = orm.InSession[int](ctx, pool, func(s *orm.Session) (int, error) {
+		row, gerr := orm.Get[sqliteNonASCIICaseItem, itemID](ctx, s, tbl, 1)
+		if gerr != nil {
+			return 0, gerr
+		}
+		if row == nil {
+			t.Fatal("missing row 1")
+			return 0, nil
+		}
+		if row.Upper != "capital" || row.Lower != "small" {
+			t.Fatalf("loaded row = %+v, want Upper=capital Lower=small", row)
+			return 0, nil
+		}
+		row.Lower = "small-updated"
+		return 0, nil
+	})
+	if err != nil {
+		t.Fatalf("update non-ASCII columns: %v", err)
+		return
+	}
+	got, qerr := db.One[sqliteNonASCIICaseItem](ctx, pool, `SELECT id, "Ä", "ä", version FROM orm_non_ascii_items WHERE id = ?`, 1)
+	if qerr != nil {
+		t.Fatalf("verify non-ASCII row: %v", qerr)
+		return
+	}
+	if got == nil {
+		t.Fatal("verify non-ASCII row: missing")
+		return
+	}
+	if got.Upper != "capital" || got.Lower != "small-updated" || got.Version != 2 {
+		t.Fatalf("stored non-ASCII row = %+v, want Upper=capital Lower=small-updated Version=2", got)
+	}
 }
 
 type mssqlCaseAliasItem struct {
