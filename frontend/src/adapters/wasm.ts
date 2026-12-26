@@ -88,7 +88,11 @@ export function mount(
 		);
 	}
 	if (target.id === "") {
-		hostSeq += 1;
+		do {
+			hostSeq += 1;
+		} while (
+			target.ownerDocument?.getElementById(`spira-wasm-${hostSeq}`) != null
+		);
 		target.id = `spira-wasm-${hostSeq}`;
 	}
 	Reflect.set(globalThis, "__spiraIsland", {

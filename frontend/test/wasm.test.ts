@@ -116,4 +116,36 @@ describe("wasm island", () => {
 		expect(runCalls.length).toBe(0);
 		expect(Reflect.get(globalThis, "__spiraIsland")).toBeUndefined();
 	});
+
+	test("skips host ids already occupied in the document", async () => {
+		installStubs(() => Promise.resolve({ ok: true }));
+		const squattedIds = [
+			"spira-wasm-1",
+			"spira-wasm-2",
+			"spira-wasm-3",
+			"spira-wasm-4",
+			"spira-wasm-5",
+			"spira-wasm-6",
+			"spira-wasm-7",
+			"spira-wasm-8",
+			"spira-wasm-9",
+			"spira-wasm-10",
+		];
+		for (const id of squattedIds) {
+			const squat = document.createElement("div");
+			squat.id = id;
+			document.body.append(squat);
+		}
+		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
+		defineIslands({ [entry]: wasmLoader(entry) });
+		const el = island(entry, "{}");
+
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		for (const id of squattedIds) {
+			expect(el.id).not.toBe(id);
+		}
+		expect(document.getElementById(el.id)).toBe(el);
+	});
 });
