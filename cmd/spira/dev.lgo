@@ -41,10 +41,11 @@ func watch(ctx context.Context, cfg Loop) error {
 	if err := requireRoot(cfg.Root); err != nil {
 		return err
 	}
-	base, err := snapshot(cfg.Root)
+	baseScan, err := snapshot(cfg.Root)
 	if err != nil {
 		return err
 	}
+	base := baseScan.files
 	restarts := make(chan struct{}, 1)
 	demoPassword := demoPasswordKey + "=" + demoPasswordValue()
 	go group (ctx) {
@@ -189,11 +190,12 @@ func scanLoop(ctx context.Context, cfg Loop, restarts chan<- struct{}, prev map[
 		}
 		now, nowErr := snapshot(cfg.Root)
 		if nowErr != nil {
-			slog.Warn("cmd/spira: watch scan incomplete; keeping previous snapshot", "root", cfg.Root, "error", nowErr)
+			slog.Warn("cmd/spira: watch scan failed; keeping previous snapshot", "root", cfg.Root, "error", nowErr)
 			continue
 		}
-		queueRestart(prev, now, restarts)
-		prev = now
+		nowFiles := preserveBlockedMarks(prev, now)
+		queueRestart(prev, nowFiles, restarts)
+		prev = nowFiles
 	}
 }
 
@@ -206,11 +208,20 @@ func queueRestart(prev const map[string]fileMark, now const map[string]fileMark,
 	}
 }
 
-func snapshot(root string) (map[string]fileMark, error) {
-	files := map[string]fileMark{}
+type fileSnapshot struct {
+	files   map[string]fileMark
+	blocked []string
+}
+
+func snapshot(root string) (fileSnapshot, error) {
+	result := fileSnapshot{files: map[string]fileMark{}}
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			if path == root {
+				return err
+			}
+			result.blocked = append(result.blocked, path)
+			return nil
 		}
 		if d.IsDir() {
 			if path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules") {
@@ -223,12 +234,32 @@ func snapshot(root string) (map[string]fileMark, error) {
 		}
 		info, infoErr := d.Info()
 		if infoErr != nil {
-			return infoErr
+			result.blocked = append(result.blocked, path)
+			return nil
 		}
-		files[path] = fileMark{Mod: info.ModTime().UnixNano(), Size: info.Size()}
+		result.files[path] = fileMark{Mod: info.ModTime().UnixNano(), Size: info.Size()}
 		return nil
 	})
-	return files, walkErr
+	return result, walkErr
+}
+
+func preserveBlockedMarks(prev const map[string]fileMark, now fileSnapshot) map[string]fileMark {
+	merged := now.files
+	for path, mark := range prev {
+		if pathBlocked(path, now.blocked) {
+			merged[path] = mark
+		}
+	}
+	return merged
+}
+
+func pathBlocked(path string, blocked const []string) bool {
+	for _, root := range blocked {
+		if path == root || strings.HasPrefix(path, root+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func differs(prev const map[string]fileMark, now const map[string]fileMark) bool {
