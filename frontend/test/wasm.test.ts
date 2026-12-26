@@ -101,6 +101,41 @@ describe("wasm island", () => {
 		expect(el.id).not.toBe("");
 	});
 
+	test("passes an empty JSON object when props are omitted", async () => {
+		installStubs(() => Promise.resolve({ ok: true }));
+		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
+		defineIslands({ [entry]: wasmLoader(entry) });
+		const el = document.createElement("spira-island");
+		el.setAttribute("entry", entry);
+		el.setAttribute("when", "load");
+		el.innerHTML = "<span>fallback</span>";
+		document.body.append(el);
+
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		const contract: unknown = Reflect.get(globalThis, "__spiraIsland");
+		expect(contract).toEqual({ hostId: el.id, props: "{}" });
+	});
+
+	test("passes an empty JSON object when the props attribute is present but empty", async () => {
+		installStubs(() => Promise.resolve({ ok: true }));
+		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
+		defineIslands({ [entry]: wasmLoader(entry) });
+		const el = document.createElement("spira-island");
+		el.setAttribute("entry", entry);
+		el.setAttribute("props", "");
+		el.setAttribute("when", "load");
+		el.innerHTML = "<span>fallback</span>";
+		document.body.append(el);
+
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		const contract: unknown = Reflect.get(globalThis, "__spiraIsland");
+		expect(contract).toEqual({ hostId: el.id, props: "{}" });
+	});
+
 	test("a failed fetch keeps the fallback and logs one error naming the entry", async () => {
 		installStubs(() => Promise.reject(new Error("network down")));
 		const spy = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -115,5 +150,56 @@ describe("wasm island", () => {
 		expect(el.querySelector("span")?.textContent).toBe("fallback");
 		expect(runCalls.length).toBe(0);
 		expect(Reflect.get(globalThis, "__spiraIsland")).toBeUndefined();
+	});
+
+	test("skips host ids already occupied in the document", async () => {
+		installStubs(() => Promise.resolve({ ok: true }));
+		const squattedIds = [
+			"spira-wasm-1",
+			"spira-wasm-2",
+			"spira-wasm-3",
+			"spira-wasm-4",
+			"spira-wasm-5",
+			"spira-wasm-6",
+			"spira-wasm-7",
+			"spira-wasm-8",
+			"spira-wasm-9",
+			"spira-wasm-10",
+		];
+		for (const id of squattedIds) {
+			const squat = document.createElement("div");
+			squat.id = id;
+			document.body.append(squat);
+		}
+		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
+		defineIslands({ [entry]: wasmLoader(entry) });
+		const el = island(entry, "{}");
+
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		for (const id of squattedIds) {
+			expect(el.id).not.toBe(id);
+		}
+		expect(document.getElementById(el.id)).toBe(el);
+	});
+
+	test("passes the validated props text to wasm without a JSON round trip", async () => {
+		installStubs(() => Promise.resolve({ ok: true }));
+		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
+		defineIslands({ [entry]: wasmLoader(entry) });
+		const el = island(
+			entry,
+			'{"ticks":9007199254740993,"limit":9223372036854775807}',
+		);
+
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		const contract: unknown = Reflect.get(globalThis, "__spiraIsland");
+		expect(contract).toEqual({
+			hostId: el.id,
+			props: '{"ticks":9007199254740993,"limit":9223372036854775807}',
+		});
 	});
 });
