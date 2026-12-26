@@ -61,7 +61,7 @@ func (s *Service) Run(ctx context.Context, id string, t Turn) (ai.Reply, error) 
 	case remember, recorderModel:
 		return ai.Reply{}, ErrAlreadyWrapped.Err()
 	}
-	rec := &recorder{}
+	rec := &recorder{call: pendingAssistant(t.Request.Messages)}
 	reply, err := ai.Run(ctx, rec.wrap(Remember(s, id)(t.Model)), t.Request, t.Limits)
 	if err != nil {
 		return ai.Reply{}, fmt.Errorf("ai/session: run: %w", err)
@@ -103,6 +103,17 @@ func (m recorderModel) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.
 	for chunk, err := range m.next.Stream(ctx, req) {
 		yield chunk, err
 	}
+}
+
+func pendingAssistant(messages []ai.Message) ai.Message? {
+	if len(messages) == 0 {
+		return nil
+	}
+	last := messages[len(messages)-1]
+	if last.Role != ai.RoleAssistant || !hasCalls(last) {
+		return nil
+	}
+	return last
 }
 
 func (s *Service) storeDirect(ctx context.Context, id string, reply ai.Reply, call ai.Message?) error {
