@@ -11,35 +11,83 @@ import (
 	"github.com/gosuda/spira/cache"
 )
 
+type cancelProbe struct {
+	mem     *cache.Memory[string, int]
+	started  chan struct{}
+	release  chan struct{}
+	follower context.Context
+	errs     sync.Locked[error]
+}
+
+func newCancelProbe(t *testing.T, ctx context.Context) *cancelProbe {
+	t.Helper()
+	p := &cancelProbe{
+		mem:     cache.NewMemory[string, int](8, 0),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	followerCtx, followerCancel := context.WithCancel(ctx)
+	t.Cleanup(followerCancel)
+	cache.SetBeforeDeliveryForTest(p.mem, followerCancel)
+	p.follower = followerCtx
+	return p
+}
+
+func (p *cancelProbe) leaderLoad(ctx context.Context) (int, error) {
+	close(p.started)
+	select {
+	case <-p.release:
+		return 42, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func (p *cancelProbe) waitJoined(ctx context.Context) error {
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for cache.FlightWaiters(p.mem, "k") != 1 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+	return nil
+}
+
+func (p *cancelProbe) follow(ctx context.Context) {
+	select {
+	case <-p.started:
+	case <-ctx.Done():
+		p.record(ctx.Err())
+		return
+	}
+	if _, err := cache.Load(p.follower, p.mem, "k", func(context.Context) (int, error) { return 7, nil }); err != nil {
+		p.record(err)
+	}
+}
+
+func (p *cancelProbe) record(err error) {
+	p.errs.WithLock(func(v *error) { *v = err })
+}
+
 func TestCancelledWaiterDoesNotTakeTheLoadersValue(t *testing.T) {
-	mem := cache.NewMemory[string, int](8, 0)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var followerErr sync.Locked[error]
-	followerCtx, followerCancel := context.WithCancel(t.Context())
-	defer followerCancel()
-	cache.SetBeforeDeliveryForTest(mem, followerCancel)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	p := newCancelProbe(t, ctx)
 	run := func() error {
-		go group (t.Context()) {
+		go group (ctx) {
 			go func() {
-				if _, err := cache.Load(t.Context(), mem, "k", func(context.Context) (int, error) {
-					close(started)
-					<-release
-					return 42, nil
-				}); err != nil {
+				if _, err := cache.Load(ctx, p.mem, "k", p.leaderLoad); err != nil {
 					t.Logf("leader: %v", err)
 				}
 			}()
-			<-started
-			go func() {
-				if _, err := cache.Load(followerCtx, mem, "k", func(context.Context) (int, error) {
-					return 7, nil
-				}); err != nil {
-					followerErr.WithLock(func(v *error) { *v = err })
-				}
-			}()
-			time.Sleep(20 * time.Millisecond)
-			close(release)
+			go p.follow(ctx)
+			if err := p.waitJoined(ctx); err != nil {
+				return err
+			}
+			close(p.release)
 		}
 		return nil
 	}
@@ -47,7 +95,7 @@ func TestCancelledWaiterDoesNotTakeTheLoadersValue(t *testing.T) {
 		t.Fatalf("run: %v", err)
 	}
 	var got error
-	followerErr.WithLock(func(v *error) { got = *v })
+	p.errs.WithLock(func(v *error) { got = *v })
 	if !errors.Is(got, context.Canceled) {
 		t.Fatalf("follower err = %v, want context.Canceled instead of the loader's value", got)
 	}
