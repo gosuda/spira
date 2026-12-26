@@ -5,8 +5,11 @@ package orm_test
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gosuda/spira/db"
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -54,4 +57,41 @@ func checkEngine(t *testing.T, engine engineCase) {
 	if err := optimisticWrite(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func openMSSQLCollationPool(t *testing.T, dbName string, collation string) *db.Pool {
+	t.Helper()
+	dsn := os.Getenv("SPIRA_TEST_MSSQL_DSN")
+	if dsn == "" {
+		t.Fatalf("SPIRA_TEST_MSSQL_DSN is empty; run `just engines`")
+	}
+	admin := openPool(t, "sqlserver", dsn)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	dropSQL := "IF DB_ID('" + dbName + "') IS NOT NULL BEGIN ALTER DATABASE " + dbName + " SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE " + dbName + "; END"
+	if err := exec(ctx, admin, dropSQL); err != nil {
+		t.Fatalf("drop scratch db %s: %v", dbName, err)
+	}
+	if err := exec(ctx, admin, "CREATE DATABASE "+dbName+" COLLATE "+collation); err != nil {
+		t.Fatalf("create scratch db %s: %v", dbName, err)
+	}
+	t.Cleanup(func() {
+		cctx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if err := exec(cctx, admin, dropSQL); err != nil {
+			t.Errorf("cleanup scratch db %s: %v", dbName, err)
+		}
+	})
+	return openPool(t, "sqlserver", strings.Replace(dsn, "spira_test", dbName, 1))
+}
+
+func TestEngineMSSQLColumnCollationIdentity(t *testing.T) {
+	t.Run("case_insensitive_rejects_alias", func(t *testing.T) {
+		pool := openMSSQLCollationPool(t, "spira_orm_ci", "Latin1_General_100_CI_AS")
+		checkMSSQLCaseInsensitiveAlias(t, pool)
+	})
+	t.Run("case_sensitive_accepts_distinct_columns", func(t *testing.T) {
+		pool := openMSSQLCollationPool(t, "spira_orm_cs", "Latin1_General_100_CS_AS")
+		checkMSSQLCaseSensitiveDistinct(t, pool, "SELECT id, [Name], [name], version FROM orm_case_items WHERE id = @p1")
+	})
 }

@@ -33,11 +33,11 @@ The `justfile` sets this itself. Override the root with `LOGOS_ROOT`. [John Carm
 - An application is ordinary statements in `main`. A feature is a struct literal with non-nil `*T` fields. Nothing in spira resolves, looks up, or wires parts. [Dieter Rams]
 - A package exports an interface only when spira ships two or more implementations of it. [David Parnas]
 - No `reflect`. Answer a question about a type with a comptime generic. [Tony Hoare]
-- Concurrency only through `go group`. Shared mutable state lives in `logos/sync.Locked[T]`. No package-level mutable state. [Edsger W. Dijkstra]
+- Concurrency only through `go group`, except for a `context.AfterFunc` cancellation hook that its owning call stops and joins before returning. Shared mutable state lives in `logos/sync.Locked[T]`. No package-level mutable state. [Edsger W. Dijkstra]
 - Every blocking call takes a `context.Context` and a timeout. [John Carmack]
 - Struct tags name wire fields only (`json`, `path`, `query`, `header`, `form`, `cookie`, `body`, `env`, `col`). A tag never selects behavior. [Claude Shannon]
 - Cross-cutting behavior is an ordered list of `web.Stage` values written in code. Every stage boundary is settled: the reply or the error that a handler or a stage returns is written at once, `next` returns `nil, nil`, and a stage reads the outcome from `ctx.Status()`. [Edsger W. Dijkstra]
-- Errors are `(T, error)` with `?`, wrapped as `fmt.Errorf("<package>: <what>: %w", err)`. Absence is `T?`. Panic only for programmer errors at registration time. [Tony Hoare]
+- Errors are `(T, error)` with `?`, wrapped as `fmt.Errorf("<package>: <what>: %w", err)`. Absence is `T?`. Panic only for programmer errors at registration time, except `panic(http.ErrAbortHandler)` to abort an already-committed HTTP stream when a mid-stream write fails. [Tony Hoare]
 - Third-party modules: `golang.org/x/crypto` in `auth`; `github.com/quic-go/quic-go` in `http3` (MIT, no cgo); database drivers only in tests, `example/` and generated applications. Resolve versions with `logos get`; never type one from memory. [Richard Feynman]
 - Tests run the real parts: in-memory SQLite and `net/http/httptest`. [John Carmack]
 

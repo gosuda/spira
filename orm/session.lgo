@@ -36,6 +36,7 @@ type trackedRow interface {
 // Session owns the identity map for one transaction. Only its work callback may
 // use it, from one goroutine.
 type Session struct {
+	ctx     context.Context
 	tx      *db.Tx
 	dialect db.Dialect
 	tables  map[string]any
@@ -60,7 +61,7 @@ func InSQLiteImmediateSession[T any](ctx context.Context, p *db.Pool, work func(
 }
 
 func runSession[T any](ctx context.Context, dialect db.Dialect, tx *db.Tx, work func(s *Session) (T, error)) (T, error) {
-	s := &Session{tx: tx, dialect: dialect, tables: make(map[string]any)}
+	s := &Session{ctx: ctx, tx: tx, dialect: dialect, tables: make(map[string]any)}
 	value := work(s)?
 	s.Flush(ctx)?
 	return value, nil

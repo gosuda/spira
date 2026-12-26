@@ -11,9 +11,8 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 //go:embed templates
@@ -255,15 +254,28 @@ func generate(dir string, model appModel) error {
 	if mkErr := os.MkdirAll(parent, 0o755); mkErr != nil {
 		return fmt.Errorf("spira: create %s: %w", parent, mkErr)
 	}
-	stage, err := os.MkdirTemp(parent, ".spira-new-*")
+	stageRoot, stage, err := createFreshStage(parent)
 	if err != nil {
-		return fmt.Errorf("spira: create staging dir in %s: %w", parent, err)
+		return err
 	}
-	defer removeStage(stage)
+	defer removeStage(stageRoot)
 	if renderErr := renderProject(stage, model); renderErr != nil {
 		return renderErr
 	}
 	return publishProject(stage, absDir)
+}
+
+func createFreshStage(parent string) (string, string, error) {
+	stageRoot, err := os.MkdirTemp(parent, ".spira-new-*")
+	if err != nil {
+		return "", "", fmt.Errorf("spira: create staging dir in %s: %w", parent, err)
+	}
+	stage := filepath.Join(stageRoot, "project")
+	if mkErr := os.Mkdir(stage, 0o755); mkErr != nil {
+		removeStage(stageRoot)
+		return "", "", fmt.Errorf("spira: create staging project dir in %s: %w", stageRoot, mkErr)
+	}
+	return stageRoot, stage, nil
 }
 
 func removeStage(stage string) {
@@ -305,10 +317,6 @@ func renameNoClobber(stage string, dst string) error {
 	return nil
 }
 
-func renameNoClobberRaw(stage string, dst string) error {
-	return unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
-}
-
 func publishFreshWithRename(stage string, dst string, rename func(string, string) error) error {
 	err := rename(stage, dst)
 	if err == nil {
@@ -330,7 +338,7 @@ func publishFreshWithRename(stage string, dst string, rename func(string, string
 }
 
 func renameNoReplaceUnsupported(err error) bool {
-	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP)
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP)
 }
 
 type publishPlan struct {
