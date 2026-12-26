@@ -1,0 +1,56 @@
+package web
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type statusSpy struct {
+	codes  []int
+	header http.Header
+}
+
+func (s *statusSpy) Header() http.Header {
+	if s.header == nil {
+		s.header = http.Header{}
+	}
+	return s.header
+}
+
+func (s *statusSpy) Write(b []byte) (int, error) { return len(b), nil }
+
+func (s *statusSpy) WriteHeader(code int) { s.codes = append(s.codes, code) }
+
+func newSpyWriter() (*statusSpy, *statusWriter) {
+	spy := &statusSpy{}
+	return spy, newStatusWriter(spy, httptest.NewRequest(http.MethodGet, "/", nil))
+}
+
+func TestInterimStatusDoesNotFreezeFinalStatus(t *testing.T) {
+	spy, w := newSpyWriter()
+	w.WriteHeader(http.StatusEarlyHints)
+	w.WriteHeader(http.StatusCreated)
+	if len(spy.codes) != 2 || spy.codes[0] != http.StatusEarlyHints || spy.codes[1] != http.StatusCreated {
+		t.Fatalf("forwarded %v, want [103 201]", spy.codes)
+	}
+	if w.status != http.StatusCreated || !w.wrote {
+		t.Fatalf("recorded status=%d wrote=%v, want 201 true", w.status, w.wrote)
+	}
+	w.WriteHeader(http.StatusInternalServerError)
+	if len(spy.codes) != 2 {
+		t.Fatalf("forwarded %v after the final status, want only [103 201]", spy.codes)
+	}
+}
+
+func TestSwitchingProtocolsCommitsTheStatus(t *testing.T) {
+	spy, w := newSpyWriter()
+	w.WriteHeader(http.StatusSwitchingProtocols)
+	if !w.wrote || w.status != http.StatusSwitchingProtocols {
+		t.Fatalf("recorded status=%d wrote=%v, want 101 true", w.status, w.wrote)
+	}
+	w.WriteHeader(http.StatusOK)
+	if len(spy.codes) != 1 {
+		t.Fatalf("forwarded %v after 101, want only [101]", spy.codes)
+	}
+}
