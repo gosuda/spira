@@ -1,6 +1,7 @@
 package main_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,7 @@ func TestMoveEntriesRefusesExistingFile(t *testing.T) {
 	got, readErr := os.ReadFile(target)
 	if readErr != nil {
 		t.Fatal(readErr)
+		return
 	}
 	if string(got) != string(original) {
 		t.Fatalf("existing file = %q, want original %q", got, original)
@@ -54,12 +56,18 @@ func TestRenameNoClobberRefusesExistingDirectory(t *testing.T) {
 	err := spira.RenameNoClobber(stage, dst)
 	if err == nil {
 		t.Fatal("renameNoClobber replaced an existing directory")
+		return
 	}
 	if !strings.Contains(err.Error(), "publish") {
 		t.Fatalf("renameNoClobber error = %v, want publish context", err)
 	}
-	if info, statErr := os.Stat(stage); statErr != nil || !info.IsDir() {
+	info, statErr := os.Stat(stage)
+	if statErr != nil {
 		t.Fatalf("stage missing after refused rename: %v", statErr)
+		return
+	}
+	if !info.IsDir() {
+		t.Fatal("stage is not a directory after refused rename")
 	}
 }
 
@@ -87,27 +95,49 @@ func TestFreshPublishFallsBackWhenNoReplaceUnsupported(t *testing.T) {
 	got, readErr := os.ReadFile(filepath.Join(dst, "go.mod"))
 	if readErr != nil {
 		t.Fatal(readErr)
+		return
 	}
 	if string(got) != "generated\n" {
 		t.Fatalf("published go.mod = %q", got)
 	}
 }
 
-func TestFreshPublishRestoresDefaultDirectoryPermissions(t *testing.T) {
-	root := t.TempDir()
+func defaultDirPerm(t *testing.T, root string) fs.FileMode {
+	t.Helper()
 	refDir := filepath.Join(root, "reference")
 	if err := os.Mkdir(refDir, 0o755); err != nil {
 		t.Fatal(err)
+		return 0
 	}
 	refInfo, err := os.Stat(refDir)
 	if err != nil {
 		t.Fatal(err)
+		return 0
 	}
-	wantPerm := refInfo.Mode().Perm()
+	return refInfo.Mode().Perm()
+}
 
-	stage, err := os.MkdirTemp(root, ".spira-stage-*")
+func TestFreshPublishRestoresDefaultDirectoryPermissions(t *testing.T) {
+	root := t.TempDir()
+	wantPerm := defaultDirPerm(t, root)
+
+	stageRoot, stage, err := spira.CreateFreshStage(root)
 	if err != nil {
 		t.Fatal(err)
+		return
+	}
+	defer func() {
+		if rmErr := os.RemoveAll(stageRoot); rmErr != nil {
+			t.Errorf("remove stage root: %v", rmErr)
+		}
+	}()
+	rootInfo, err := os.Stat(stageRoot)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	if got := rootInfo.Mode().Perm(); got != 0o700 {
+		t.Fatalf("staging container perm = %04o, want 0700", got)
 	}
 	if err := os.WriteFile(filepath.Join(stage, "go.mod"), []byte("generated\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -119,27 +149,75 @@ func TestFreshPublishRestoresDefaultDirectoryPermissions(t *testing.T) {
 	directInfo, err := os.Stat(directDst)
 	if err != nil {
 		t.Fatal(err)
+		return
 	}
 	if got := directInfo.Mode().Perm(); got != wantPerm {
 		t.Fatalf("published stage directory perm = %04o, want %04o", got, wantPerm)
 	}
+}
 
+func TestRunNewFreshPreservesPermissionsAndSetgidInheritance(t *testing.T) {
+	root := t.TempDir()
+	wantPerm := defaultDirPerm(t, root)
+	workspace := filepath.Join(root, "workspace")
+	if err := os.Mkdir(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(workspace, 0o755|fs.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	wsInfo, err := os.Stat(workspace)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
+		return
 	}
-	freshDst := filepath.Join(root, "fresh-app")
+	freshDst := filepath.Join(workspace, "fresh-app")
 	if err := spira.RunNew([]string{"-spira-dir", repoRoot, freshDst, "example.com/freshmode"}); err != nil {
 		t.Fatalf("RunNew: %v", err)
 	}
 	freshInfo, err := os.Stat(freshDst)
 	if err != nil {
 		t.Fatal(err)
+		return
 	}
 	if got := freshInfo.Mode().Perm(); got != wantPerm {
 		t.Fatalf("RunNew fresh directory perm = %04o, want %04o", got, wantPerm)
 	}
-	if _, probeErr := os.Stat(filepath.Join(freshDst, ".spira-mode-probe")); !os.IsNotExist(probeErr) {
-		t.Fatalf("mode probe directory remained in published project: %v", probeErr)
+	if wsInfo.Mode()&fs.ModeSetgid != 0 && freshInfo.Mode()&fs.ModeSetgid == 0 {
+		t.Fatalf("RunNew cleared setgid mode on %s: mode = %v", freshDst, freshInfo.Mode())
+	}
+	assertWorkspaceCleanAndGroupInherited(t, workspace, freshDst, wsInfo)
+}
+
+func assertWorkspaceCleanAndGroupInherited(t *testing.T, workspace string, freshDst string, wsInfo fs.FileInfo) {
+	t.Helper()
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".spira-new-") {
+			t.Fatalf("leftover staging container %s in workspace", entry.Name())
+		}
+	}
+	probe := filepath.Join(freshDst, "group-probe.txt")
+	if err := os.WriteFile(probe, []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probeInfo, err := os.Stat(probe)
+	if err != nil {
+		t.Fatal(err)
+		return
+	}
+	wsStat, wsOK := wsInfo.Sys().(*syscall.Stat_t)
+	probeStat, probeOK := probeInfo.Sys().(*syscall.Stat_t)
+	if wsOK && probeOK && wsInfo.Mode()&fs.ModeSetgid != 0 && probeStat.Gid != wsStat.Gid {
+		t.Fatalf("top-level file gid = %d, want workspace gid %d", probeStat.Gid, wsStat.Gid)
 	}
 }

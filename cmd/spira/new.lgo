@@ -254,15 +254,28 @@ func generate(dir string, model appModel) error {
 	if mkErr := os.MkdirAll(parent, 0o755); mkErr != nil {
 		return fmt.Errorf("spira: create %s: %w", parent, mkErr)
 	}
-	stage, err := os.MkdirTemp(parent, ".spira-new-*")
+	stageRoot, stage, err := createFreshStage(parent)
 	if err != nil {
-		return fmt.Errorf("spira: create staging dir in %s: %w", parent, err)
+		return err
 	}
-	defer removeStage(stage)
+	defer removeStage(stageRoot)
 	if renderErr := renderProject(stage, model); renderErr != nil {
 		return renderErr
 	}
 	return publishProject(stage, absDir)
+}
+
+func createFreshStage(parent string) (string, string, error) {
+	stageRoot, err := os.MkdirTemp(parent, ".spira-new-*")
+	if err != nil {
+		return "", "", fmt.Errorf("spira: create staging dir in %s: %w", parent, err)
+	}
+	stage := filepath.Join(stageRoot, "project")
+	if mkErr := os.Mkdir(stage, 0o755); mkErr != nil {
+		removeStage(stageRoot)
+		return "", "", fmt.Errorf("spira: create staging project dir in %s: %w", stageRoot, mkErr)
+	}
+	return stageRoot, stage, nil
 }
 
 func removeStage(stage string) {
@@ -304,31 +317,7 @@ func renameNoClobber(stage string, dst string) error {
 	return nil
 }
 
-func applyDefaultDirMode(stage string) error {
-	stageInfo, err := os.Stat(stage)
-	if err != nil {
-		return err
-	}
-	probe := filepath.Join(stage, ".spira-mode-probe")
-	if err := os.Mkdir(probe, 0o755); err != nil {
-		return err
-	}
-	probeInfo, statErr := os.Stat(probe)
-	rmErr := os.Remove(probe)
-	if statErr != nil {
-		return statErr
-	}
-	if rmErr != nil {
-		return rmErr
-	}
-	mode := probeInfo.Mode().Perm() | (stageInfo.Mode() & fs.ModeSetgid)
-	return os.Chmod(stage, mode)
-}
-
 func publishFreshWithRename(stage string, dst string, rename func(string, string) error) error {
-	if modeErr := applyDefaultDirMode(stage); modeErr != nil {
-		return modeErr
-	}
 	err := rename(stage, dst)
 	if err == nil {
 		return nil
