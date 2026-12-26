@@ -1485,3 +1485,77 @@ func TestRememberStreamLateFailureAppendsNothing(t *testing.T) {
 		t.Fatalf("a stream that failed after chunks left %d events, want 0", len(events))
 	}
 }
+
+
+func pauseForConfirm(t *testing.T, s *session.Service, client *openai.Client, req ai.Request) *ai.ConfirmError {
+	t.Helper()
+	_, err := s.Run(t.Context(), "s1", session.Turn{Model: client, Request: req, Limits: ai.Limits{}})
+	paused := &ai.ConfirmError{}
+	if !errors.As(err, &paused) {
+		t.Fatalf("Run error = %v, want a ConfirmError", err)
+	}
+	return paused
+}
+
+func storedCallBeforeResult(stored []ai.Message, id string) bool {
+	callAt, resultAt := -1, -1
+	for i, m := range stored {
+		for _, p := range m.Parts {
+			if call, ok := p.(ai.ToolCall); ok && m.Role == ai.RoleAssistant && call.ID == id {
+				callAt = i
+			}
+			if res, ok := p.(ai.ToolResult); ok && res.ID == id {
+				resultAt = i
+			}
+		}
+	}
+	return callAt >= 0 && resultAt > callAt
+}
+
+func TestRunRestoresTheCallWhenTheSessionExpiresBeforeResume(t *testing.T) {
+	now := time.Now()
+	s := &session.Service{TTL: time.Hour, Now: func() time.Time { return now }}
+	ensureSession(t, s, "s1")
+	model := &scripted{answer: confirmBooked}
+	client := serveModel(t, model)
+	req := ai.Request{Messages: []ai.Message{text("Book me a flight.")}, Tools: confirmBookTools()}
+	paused := pauseForConfirm(t, s, client, req)
+	before := len(model.requests(t))
+	now = now.Add(2 * time.Hour)
+	resume := req
+	resume.Messages = paused.Messages
+	resume.Decisions = []ai.Decision{{Call: "c1"}}
+	resume.Resume = &paused.Reply
+	reply, err := s.Run(t.Context(), "s1", session.Turn{Model: client, Request: resume, Limits: ai.Limits{}})
+	if err != nil {
+		t.Fatalf("resumed Run: %v", err)
+		return
+	}
+	if reply.Message.Role != ai.RoleTool {
+		t.Fatalf("the resumed direct reply has role %q, want tool", reply.Message.Role)
+	}
+	if after := len(model.requests(t)); after != before {
+		t.Fatalf("the resume made %d extra model requests, want none", after-before)
+	}
+	stored, err := s.Active(t.Context(), "s1")
+	if err != nil {
+		t.Fatalf("Active: %v", err)
+		return
+	}
+	if !storedCallBeforeResult(stored, "c1") {
+		t.Fatalf("stored does not hold the call before its result: %s", strings.Join(describe(stored), ","))
+	}
+}
+
+func confirmBookTools() []ai.Tool {
+	return []ai.Tool{{
+		Name:        "book_flight",
+		Description: "book a flight",
+		Schema:      `{"type":"object","properties":{}}`,
+		Call: func(ctx context.Context, arguments string) (string, error) {
+			return "booked", nil
+		},
+		Direct:  true,
+		Confirm: true,
+	}}
+}
