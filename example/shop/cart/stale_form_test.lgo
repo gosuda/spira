@@ -4,6 +4,7 @@ package cart_test
 
 import (
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -40,7 +41,7 @@ func TestStaleRemoveKeepsReplacement(t *testing.T) {
 				}
 			}
 			first := removeURL()
-			postForm(t, router, first, formCall{cookies: cookies})
+			postForm(t, router, first, formCall{values: url.Values{"epoch": {cartEpochValue}}, cookies: cookies})
 			checkCount("0")
 			next := postForm(t, router, "/cart/items", formCall{values: addValues(product, "3"), cookies: cookies})
 			if next.Code != http.StatusSeeOther {
@@ -49,9 +50,9 @@ func TestStaleRemoveKeepsReplacement(t *testing.T) {
 			}
 			current := removeURL()
 			checkCount("3")
-			postForm(t, router, first, formCall{cookies: cookies})
+			postForm(t, router, first, formCall{values: url.Values{"epoch": {cartEpochValue}}, cookies: cookies})
 			checkCount("3")
-			postForm(t, router, current, formCall{cookies: cookies})
+			postForm(t, router, current, formCall{values: url.Values{"epoch": {cartEpochValue}}, cookies: cookies})
 			checkCount("0")
 		})
 	}
