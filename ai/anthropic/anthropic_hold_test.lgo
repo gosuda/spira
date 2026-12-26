@@ -1,0 +1,51 @@
+package anthropic_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/ai/anthropic"
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestRetryHoldOutlivesTheAttemptTimeout(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			if _, err := io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`); err != nil {
+				t.Errorf("write rejection: %v", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := io.WriteString(w, answerBody); err != nil {
+			t.Errorf("write answer: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy: resilience.Policy{
+			Timeout: 200 * time.Millisecond,
+			Retry:   resilience.Retry{Attempts: 2, Base: time.Millisecond, Max: 2 * time.Second},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := client.Chat(ctx, ask()); err != nil {
+		t.Fatalf("chat after a one second hold against a 200ms attempt: %v", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("provider calls = %d, want exactly 2", got)
+	}
+}

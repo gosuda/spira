@@ -17,6 +17,7 @@ type Policy struct {
 	Timeout time.Duration = 10 * time.Second
 	Retry   Retry?
 	Breaker *Breaker?
+	BeforeAttempt func(context.Context) error
 }
 
 type ignored struct {
@@ -48,6 +49,11 @@ func Do[T any](ctx context.Context, p Policy, call func(ctx context.Context) (T,
 	for i := range tries(p.Retry) {
 		if err := pause(ctx, p.Retry, i); err != nil {
 			return zero, errors.Join(last, err)
+		}
+		if p.BeforeAttempt != nil {
+			if err := p.BeforeAttempt(ctx); err != nil {
+				return zero, errors.Join(last, err)
+			}
 		}
 		value, err := attempt(ctx, p, call)
 		if err == nil {
