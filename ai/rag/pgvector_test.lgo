@@ -316,7 +316,7 @@ func TestPgvectorAddRefusesBadVectors(t *testing.T) {
 		if c.fixed != nil {
 			embed = &countEmbed{vector: c.fixed}
 		} else {
-			embed = pgEmbed(t, c.vectors)
+			embed = mapEmbed{vectors: c.vectors}
 		}
 		store := pgUnitStore(t, embed)
 		if err := store.Add(t.Context(), c.docs); err == nil || !strings.Contains(err.Error(), c.want) {
