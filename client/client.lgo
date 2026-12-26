@@ -67,6 +67,10 @@ func Send[In any, Out any](ctx context.Context, c *Client, req Request[In]) (Out
 		var zero Out
 		return zero, perr
 	}
+	if verr := p.validate(c.Base); verr != nil {
+		var zero Out
+		return zero, verr
+	}
 	pol := c.Policy
 	if !retriable(p.method) {
 		pol.Retry = nil
@@ -107,6 +111,14 @@ func prepare[In any](req Request[In]) (prepared, error) {
 		p.payload = data
 	}
 	return p, nil
+}
+
+func (p prepared) validate(base string) error {
+	_, nerr := http.NewRequest(p.method, base+p.path, nil)
+	if nerr != nil {
+		return ErrRequestFailed.Wrap(fmt.Errorf("client: new request %s %s: %w", p.method, p.path, nerr))
+	}
+	return nil
 }
 
 func retriable(method string) bool {
