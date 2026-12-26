@@ -95,12 +95,14 @@ func ObjectOf[T any]() Schema {
 }
 
 func CheckDuplicateFields(val any, fields []Field) {
-	seen := map[string]string{}
+	type binding struct { source, wire string }
+	seen := map[binding]string{}
 	for _, f := range fields {
-		if prev, dup := seen[f.Wire]; dup {
+		key := binding{source: f.Source, wire: f.Wire}
+		if prev, dup := seen[key]; dup {
 			panic(fmt.Sprintf("schema: %T: duplicate json property %q on fields %s and %s", val, f.Wire, prev, f.Name))
 		}
-		seen[f.Wire] = f.Name
+		seen[key] = f.Name
 	}
 }
 

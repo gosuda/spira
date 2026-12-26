@@ -80,6 +80,7 @@ func RouteSchema[In any]() schema.Schema {
 	if unsupported != "" {
 		panic(fmt.Sprintf("schema: %T.%s: unsupported type", val, unsupported))
 	}
+	schema.CheckDuplicateFields(val, obj.Fields)
 	return obj
 }
 

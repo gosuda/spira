@@ -28,6 +28,22 @@ type dupNested struct {
 	Inner dupInner `json:"inner"`
 }
 
+type dupDifferentTypesRoot struct {
+	ID    string `json:"id"`
+	IDAlt int64  `json:"id,omitempty"`
+}
+
+type dupImplicitRoot struct {
+	ID    string
+	IDAlt string `json:"ID"`
+}
+
+type skippedFieldsInput struct {
+	Hidden    string `json:"-"`
+	HiddenToo string `json:"-"`
+	ID        string `json:"id"`
+}
+
 func TestByteSlicesAndNamedStringSlice(t *testing.T) {
 	got := schema.Of[chunkInput]()
 	obj, ok := got.(schema.Object)
@@ -82,4 +98,31 @@ func assertSchemaPanics(t *testing.T, label string, fn func(), wants ...string) 
 func TestDuplicateNormalizedJSONPropertyPanics(t *testing.T) {
 	assertSchemaPanics(t, "root", func() { _ = schema.Of[dupRoot]() }, "id", "ID", "IDAlt")
 	assertSchemaPanics(t, "nested", func() { _ = schema.Of[dupNested]() }, "key", "Key", "KeyAlt")
+	assertSchemaPanics(t, "different types", func() { _ = schema.Of[dupDifferentTypesRoot]() }, "\"id\"", "ID", "IDAlt")
+	assertSchemaPanics(t, "implicit name", func() { _ = schema.Of[dupImplicitRoot]() }, "\"ID\"", "ID", "IDAlt")
+}
+
+func TestSkippedJSONFieldsAreOmitted(t *testing.T) {
+	got := schema.Of[skippedFieldsInput]()
+	obj, ok := got.(schema.Object)
+	if !ok {
+		t.Fatalf("schema.Of[skippedFieldsInput] = %T, want schema.Object", got)
+	}
+	if len(obj.Fields) != 1 {
+		t.Fatalf("len(obj.Fields) = %d, want 1", len(obj.Fields))
+	}
+	f := obj.Fields[0]
+	if f.Wire != "id" {
+		t.Fatalf("field 0 wire = %q, want %q", f.Wire, "id")
+	}
+	if f.Name != "ID" {
+		t.Fatalf("field 0 name = %q, want %q", f.Name, "ID")
+	}
+}
+
+func TestCheckDuplicateFieldsScopesBySource(t *testing.T) {
+	schema.CheckDuplicateFields(skippedFieldsInput{}, []schema.Field{{Name: "PathID", Wire: "id", Source: "path"}, {Name: "QueryID", Wire: "id", Source: "query"}, {Name: "BodyID", Wire: "id", Source: "body"}})
+	assertSchemaPanics(t, "same source", func() {
+		schema.CheckDuplicateFields(skippedFieldsInput{}, []schema.Field{{Name: "PathID", Wire: "id", Source: "path"}, {Name: "PathAlt", Wire: "id", Source: "path"}})
+	}, "\"id\"", "PathID", "PathAlt")
 }
