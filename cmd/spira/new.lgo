@@ -11,9 +11,8 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 //go:embed templates
@@ -305,11 +304,31 @@ func renameNoClobber(stage string, dst string) error {
 	return nil
 }
 
-func renameNoClobberRaw(stage string, dst string) error {
-	return unix.Renameat2(unix.AT_FDCWD, stage, unix.AT_FDCWD, dst, unix.RENAME_NOREPLACE)
+func applyDefaultDirMode(stage string) error {
+	stageInfo, err := os.Stat(stage)
+	if err != nil {
+		return err
+	}
+	probe := filepath.Join(stage, ".spira-mode-probe")
+	if err := os.Mkdir(probe, 0o755); err != nil {
+		return err
+	}
+	probeInfo, statErr := os.Stat(probe)
+	rmErr := os.Remove(probe)
+	if statErr != nil {
+		return statErr
+	}
+	if rmErr != nil {
+		return rmErr
+	}
+	mode := probeInfo.Mode().Perm() | (stageInfo.Mode() & fs.ModeSetgid)
+	return os.Chmod(stage, mode)
 }
 
 func publishFreshWithRename(stage string, dst string, rename func(string, string) error) error {
+	if modeErr := applyDefaultDirMode(stage); modeErr != nil {
+		return modeErr
+	}
 	err := rename(stage, dst)
 	if err == nil {
 		return nil
@@ -330,7 +349,7 @@ func publishFreshWithRename(stage string, dst string, rename func(string, string
 }
 
 func renameNoReplaceUnsupported(err error) bool {
-	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EOPNOTSUPP)
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.ENOTSUP)
 }
 
 type publishPlan struct {

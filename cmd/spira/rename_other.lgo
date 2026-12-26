@@ -1,0 +1,9 @@
+//go:build !linux && !darwin
+
+package main
+
+import "syscall"
+
+func renameNoClobberRaw(_ string, _ string) error {
+	return syscall.ENOSYS
+}

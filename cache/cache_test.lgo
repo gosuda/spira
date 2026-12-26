@@ -911,3 +911,76 @@ func TestRestartedWaiterWithAnEndedContextDoesNotLoad(t *testing.T) {
 		t.Fatalf("the cache holds a value stored for a caller whose context had ended")
 	}
 }
+
+type blockedWaiterRun struct {
+	c        *cache.Memory[string, int]
+	release  chan struct{}
+	w1Cancel context.CancelFunc
+	w2Cancel context.CancelFunc
+	w1Done   atomic.Bool
+	w2Done   atomic.Bool
+	wErrs    []error
+}
+
+func (r *blockedWaiterRun) assertDetachBeforeRelease(t *testing.T) {
+	t.Helper()
+	if !waitUntil(func() bool { return cache.FlightWaiters(r.c, "k") == 3 }, 5*time.Second) {
+		close(r.release)
+		t.Fatal("waiters did not join blocked flight")
+		return
+	}
+	r.w1Cancel()
+	if !waitUntil(r.w1Done.Load, 5*time.Second) || !errors.Is(r.wErrs[0], context.Canceled) || cache.FlightWaiters(r.c, "k") != 2 {
+		close(r.release)
+		t.Fatalf("after waiter 1 cancel: done=%v err=%v waiters=%d, want done Canceled waiters=2", r.w1Done.Load(), r.wErrs[0], cache.FlightWaiters(r.c, "k"))
+		return
+	}
+	r.w2Cancel()
+	if !waitUntil(r.w2Done.Load, 5*time.Second) || !errors.Is(r.wErrs[1], context.Canceled) || cache.FlightWaiters(r.c, "k") != 1 {
+		close(r.release)
+		t.Fatalf("after waiter 2 cancel: done=%v err=%v waiters=%d, want done Canceled waiters=1", r.w2Done.Load(), r.wErrs[1], cache.FlightWaiters(r.c, "k"))
+	}
+}
+
+func assertTwoLoadsEqual(t *testing.T, vals []int, errs []error, want int) {
+	t.Helper()
+	for i := range 2 {
+		if errs[i] != nil {
+			t.Fatalf("caller %d error = %v, want nil", i, errs[i])
+			return
+		}
+		if vals[i] != want {
+			t.Fatalf("caller %d = %d, want %d", i, vals[i], want)
+			return
+		}
+	}
+}
+
+func TestCanceledWaitersDetachWhileLeaderBlocked(t *testing.T) {
+	c := cache.NewMemory[string, int](4, time.Minute)
+	started, release := make(chan struct{}), make(chan struct{})
+	load := func(lctx context.Context) (int, error) {
+		close(started)
+		<-release
+		return 42, nil
+	}
+	w1Ctx, w1Cancel := context.WithCancel(t.Context())
+	defer w1Cancel()
+	w2Ctx, w2Cancel := context.WithCancel(t.Context())
+	defer w2Cancel()
+	run := &blockedWaiterRun{c: c, release: release, w1Cancel: w1Cancel, w2Cancel: w2Cancel, wErrs: make([]error, 2)}
+	vals, errs := make([]int, 2), make([]error, 2)
+	g, _ := rt.NewGroup(t.Context(), 4)
+	g.Go(func(ctx context.Context) error { vals[0], errs[0] = cache.Load(ctx, c, "k", load); return nil })
+	<-started
+	g.Go(func(ctx context.Context) error { _, run.wErrs[0] = cache.Load(w1Ctx, c, "k", load); run.w1Done.Store(true); return nil })
+	g.Go(func(ctx context.Context) error { _, run.wErrs[1] = cache.Load(w2Ctx, c, "k", load); run.w2Done.Store(true); return nil })
+	g.Go(func(ctx context.Context) error { vals[1], errs[1] = cache.Load(ctx, c, "k", load); return nil })
+	run.assertDetachBeforeRelease(t)
+	close(release)
+	if err := g.Wait(); err != nil {
+		t.Fatalf("go group: %v", err)
+		return
+	}
+	assertTwoLoadsEqual(t, vals, errs, 42)
+}
