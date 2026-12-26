@@ -9,6 +9,12 @@ name: CI
   pull_request:
   merge_group:
   workflow_dispatch:
+    inputs:
+      engines:
+        description: "Run database engine matrix"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -40,13 +46,23 @@ jobs:
         id: scope
         run: |
           set -euo pipefail
-          run_engines=true
+          run_engines=false
           case "${{ github.event_name }}" in
+            workflow_dispatch)
+              if [[ "${{ inputs.engines }}" == "true" ]]; then
+                run_engines=true
+              fi
+              ;;
+            push|merge_group)
+              if git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -Eq '^(db/|orm/|migrate/|ai/session/|ai/rag/|cmd/sqlc-gen-spira/|cmd/spira/|example/shop/db/|scripts/engines|go\.mod$|go\.sum$|logos\.toml$|justfile$|\.github/|\.depot/)'; then
+                run_engines=true
+              fi
+              ;;
             pull_request)
               base_sha="${{ github.event.pull_request.base.sha }}"
               git fetch --no-tags --depth=64 origin "$base_sha" 2>/dev/null || git fetch --no-tags origin "${{ github.base_ref }}"
-              if ! git diff --name-only "$base_sha" HEAD | grep -Eq '^(db/|orm/|migrate/|ai/session/|ai/rag/|cmd/sqlc-gen-spira/|cmd/spira/|example/shop/db/|scripts/engines|go\.mod$|go\.sum$|logos\.toml$|justfile$|\.github/|\.depot/)'; then
-                run_engines=false
+              if git diff --name-only "$base_sha" HEAD | grep -Eq '^(db/|orm/|migrate/|ai/session/|ai/rag/|cmd/sqlc-gen-spira/|cmd/spira/|example/shop/db/|scripts/engines|go\.mod$|go\.sum$|logos\.toml$|justfile$|\.github/|\.depot/)'; then
+                run_engines=true
               fi
               ;;
           esac
@@ -203,7 +219,6 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
-            ~/.cache/spira-ci-upstream-gocache
             ~/.local/share/pnpm/store
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
           restore-keys: |
@@ -256,12 +271,10 @@ jobs:
           LOGOS_ROOT: "${{ runner.temp }}/logos"
           UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
           SPIRA_E2E_DIR: "${{ runner.temp }}/spira-e2e"
-          SQLC_BIN: "${{ runner.temp }}/sqlc-bin/sqlc"
         run: |
           set -euo pipefail
           unset GOCACHEPROG
-          mkdir -p "$HOME/.cache/spira-ci-gocache" "$HOME/.cache/spira-ci-upstream-gocache" "$RUNNER_TEMP/sqlc-bin"
-          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$RUNNER_TEMP/sqlc-bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
+          mkdir -p "$HOME/.cache/spira-ci-gocache"
           GOCACHE="$HOME/.cache/spira-ci-gocache" just gate
           printf '\nPassed `just gate` at Spira `%s` with LoGOs `%s`.\n' \
             "$(git rev-parse HEAD)" "${{ needs.toolchain.outputs.logos_sha }}" >> "$GITHUB_STEP_SUMMARY"
@@ -282,7 +295,6 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
-            ~/.cache/spira-ci-upstream-gocache
             ~/.local/share/pnpm/store
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
 
@@ -332,7 +344,6 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
-            ~/.cache/spira-ci-upstream-gocache
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
           restore-keys: |
             spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
@@ -357,12 +368,45 @@ jobs:
           wait "$pid_b"
           test -f "$keep_a/go.mod"
           rm -rf -- "$keep_a"
+
   engines:
     name: Database engine matrix (PostgreSQL, MySQL, SQL Server)
     needs: [toolchain]
     if: needs.toolchain.outputs.persistence == 'true'
     runs-on: depot-ubuntu-24.04-4
     timeout-minutes: 35
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+        env:
+          POSTGRES_PASSWORD: spira_ci_pg_pw
+          POSTGRES_DB: spira_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d spira_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 24
+      mysql:
+        image: mysql@sha256:df90258da46f6e7ff8574ff84f17618aba0765cac749928299c69fd4e7cb8ad8
+        env:
+          MYSQL_ROOT_PASSWORD: spira_ci_my_pw
+          MYSQL_DATABASE: spira_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pspira_ci_my_pw --silent"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 24
+      mssql:
+        image: mcr.microsoft.com/mssql/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: "SpiraCiMsPw_2026!Aa1"
+        ports:
+          - 1433:1433
     steps:
       - uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1
         with:
@@ -404,48 +448,99 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/spira-ci-gocache
-            ~/.cache/spira-ci-upstream-gocache
           key: "spira-gate-${{ needs.toolchain.outputs.logos_sha }}-${{ hashFiles('go.sum', 'tools/go.sum', 'frontend/pnpm-lock.yaml') }}"
           restore-keys: |
             spira-gate-${{ needs.toolchain.outputs.logos_sha }}-
 
-      - name: Prepare Docker daemon access
-        run: |
-          set -euo pipefail
-          if ! command -v docker >/dev/null 2>&1; then
-            sudo -n apt-get update
-            sudo -n apt-get install -y --no-install-recommends docker.io
-          fi
-          if ! sudo -n test -S /var/run/docker.sock || ! sudo -n docker info >/dev/null 2>&1; then
-            sudo -n systemctl start docker 2>/dev/null || sudo -n service docker start 2>/dev/null || (sudo -n dockerd >"$RUNNER_TEMP/dockerd.log" 2>&1 &)
-            for _ in $(seq 1 30); do
-              if sudo -n docker info >/dev/null 2>&1; then
-                break
-              fi
-              sleep 1
-            done
-          fi
-          if ! docker info >/dev/null 2>&1; then
-            sudo -n chgrp "$(id -gn)" /var/run/docker.sock
-            sudo -n chmod 0660 /var/run/docker.sock
-          fi
-          docker info >/dev/null
-
-      - name: Run just engines and summarize per-engine results
+      - name: Wait for engine services and run engine test matrix
         env:
           LOGOS_ROOT: "${{ runner.temp }}/logos"
           UPSTREAM_GO: "${{ runner.temp }}/go1.27.5/bin/go"
-          SQLC_BIN: "${{ runner.temp }}/sqlc-bin/sqlc"
+          SPIRA_TEST_POSTGRES_DSN: "postgres://postgres:spira_ci_pg_pw@127.0.0.1:5432/spira_test?sslmode=disable"
+          SPIRA_TEST_MYSQL_DSN: "root:spira_ci_my_pw@tcp(127.0.0.1:3306)/spira_test?parseTime=true&multiStatements=true"
+          SPIRA_TEST_MSSQL_DSN: "sqlserver://sa:SpiraCiMsPw_2026!Aa1@127.0.0.1:1433?database=spira_test&encrypt=disable"
+          SPIRA_CI_MSSQL_MASTER_DSN: "sqlserver://sa:SpiraCiMsPw_2026!Aa1@127.0.0.1:1433?database=master&encrypt=disable"
         run: |
           set -euo pipefail
           unset GOCACHEPROG
           export GOCACHE="$HOME/.cache/spira-ci-gocache"
-          mkdir -p "$GOCACHE" "$HOME/.cache/spira-ci-upstream-gocache" "$RUNNER_TEMP/sqlc-bin"
-          env -u GOROOT -u GOTOOLCHAIN GOCACHE="$HOME/.cache/spira-ci-upstream-gocache" GOPATH="$HOME/go" GOWORK=off "$RUNNER_TEMP/go1.27.5/bin/go" -C tools build -o "$RUNNER_TEMP/sqlc-bin/sqlc" github.com/sqlc-dev/sqlc/cmd/sqlc
+          mkdir -p "$GOCACHE"
+
+          probe_src="$PWD/_ci_engine_probe_tmp.go"
+          trap 'rm -f "$probe_src"' EXIT
+          cat > "$probe_src" <<'GOEOF'
+          package main
+
+          import (
+          	"context"
+          	"database/sql"
+          	"fmt"
+          	"os"
+          	"time"
+
+          	_ "github.com/go-sql-driver/mysql"
+          	_ "github.com/jackc/pgx/v5/stdlib"
+          	_ "github.com/microsoft/go-mssqldb"
+          )
+
+          func waitPing(driver, dsn string, timeout time.Duration) (*sql.DB, error) {
+          	db, err := sql.Open(driver, dsn)
+          	if err != nil {
+          		return nil, err
+          	}
+          	deadline := time.Now().Add(timeout)
+          	var lastErr error
+          	for time.Now().Before(deadline) {
+          		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+          		lastErr = db.PingContext(ctx)
+          		cancel()
+          		if lastErr == nil {
+          			return db, nil
+          		}
+          		time.Sleep(2 * time.Second)
+          	}
+          	_ = db.Close()
+          	return nil, fmt.Errorf("%s not ready within %s: %w", driver, timeout, lastErr)
+          }
+
+          func main() {
+          	pg, err := waitPing("pgx", os.Getenv("SPIRA_TEST_POSTGRES_DSN"), 120*time.Second)
+          	if err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          	_ = pg.Close()
+
+          	my, err := waitPing("mysql", os.Getenv("SPIRA_TEST_MYSQL_DSN"), 120*time.Second)
+          	if err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          	_ = my.Close()
+
+          	ms, err := waitPing("sqlserver", os.Getenv("SPIRA_CI_MSSQL_MASTER_DSN"), 150*time.Second)
+          	if err != nil {
+          		fmt.Fprintln(os.Stderr, err)
+          		os.Exit(1)
+          	}
+          	if _, err := ms.Exec("IF DB_ID('spira_test') IS NULL CREATE DATABASE spira_test"); err != nil {
+          		_ = ms.Close()
+          		fmt.Fprintf(os.Stderr, "mssql create spira_test: %v\n", err)
+          		os.Exit(1)
+          	}
+          	_ = ms.Close()
+          }
+          GOEOF
+          env -u GOROOT -u GOTOOLCHAIN "$UPSTREAM_GO" run "$probe_src"
+          rm -f "$probe_src"
+
           log="$RUNNER_TEMP/engines.log"
           : > "$log"
           status=0
-          just engines 2>&1 | tee "$log" || status=$?
+          GOROOT="$LOGOS_ROOT" GOTOOLCHAIN=local PATH="$LOGOS_ROOT/bin:$PATH" \
+            "$LOGOS_ROOT/bin/logos" test -tags engines -count=1 -v -run Engine \
+            ./db/... ./orm/... ./ai/session/... ./ai/rag/... ./migrate/... ./cmd/sqlc-gen-spira/... ./cmd/spira/... \
+            2>&1 | tee "$log" || status=$?
 
           pg_pass="$(grep -cE -- '--- PASS: TestEngine.*Postgres' "$log" || true)"
           my_pass="$(grep -cE -- '--- PASS: TestEngine.*MySQL' "$log" || true)"
@@ -462,14 +557,6 @@ jobs:
             printf '| SQL Server 2022 | %s | %s |\n' "$ms_pass" "$ms_fail"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-          if grep -qE -- '^[[:space:]]*--- FAIL: TestEngine' "$log"; then
-            {
-              printf '\n### Failed engine test excerpts\n\n```text\n'
-              grep -B30 -A8 -E -- '^[[:space:]]*--- FAIL: TestEngine' "$log" | sed -n '1,240p'
-              printf '\n```\n'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
           if (( status != 0 )); then
             exit "$status"
           fi
@@ -477,12 +564,3 @@ jobs:
             printf 'ci: missing engine test execution (pg=%s, mysql=%s, mssql=%s)\n' "$pg_pass" "$my_pass" "$ms_pass" >&2
             exit 1
           fi
-
-      - name: Upload engine test log on failure
-        if: failure()
-        uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
-        with:
-          name: database-engine-test-log
-          path: "${{ runner.temp }}/engines.log"
-          if-no-files-found: warn
-          retention-days: 7

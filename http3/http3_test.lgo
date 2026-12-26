@@ -871,17 +871,25 @@ func TestFaultPublicHidesSecrets(t *testing.T) {
 	faulttest.RefuseLeak(t, raw, "sk-secret-abc123", "evil.example", "<script>", "'; DROP TABLE x; --", "127.0.0.1")
 }
 
-func h3ExtendedConnectClientRefusal(t *testing.T, tr http.RoundTripper, url string) {
+func h3ExtendedConnectClientRefusal(t *testing.T, pool *x509.CertPool, udpAddr string, url string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	clientTLS := &tls.Config{RootCAs: pool, ServerName: "example.com", NextProtos: []string{"h3"}}
+	conn, derr := quic.DialAddr(ctx, udpAddr, clientTLS, &quic.Config{})
+	if derr != nil {
+		t.Fatalf("dial compliant client QUIC: %v", derr)
+		return
+	}
+	defer closeH3RequestTestConn(t, conn)
+	client := http3peer.NewClientConn(conn)
 	req, rerr := http.NewRequestWithContext(ctx, http.MethodConnect, url, nil)
 	if rerr != nil {
 		t.Fatalf("build request: %v", rerr)
 		return
 	}
 	req.Proto = "websocket"
-	resp, err := tr.RoundTrip(req)
+	resp, err := client.RoundTrip(req)
 	if err == nil {
 		if cerr := resp.Body.Close(); cerr != nil {
 			t.Errorf("close unexpected response: %v", cerr)
@@ -897,16 +905,19 @@ func h3ExtendedConnectClientRefusal(t *testing.T, tr http.RoundTripper, url stri
 func probeH3DirectExtendedConnect(ctx context.Context, t *testing.T, pool *x509.CertPool, udpAddr string) error {
 	clientTLS := &tls.Config{RootCAs: pool, ServerName: "example.com", NextProtos: []string{"h3"}}
 	conn := quic.DialAddr(ctx, udpAddr, clientTLS, &quic.Config{})?
-	t.Cleanup(func() { closeH3RequestTestConn(t, conn) })
+	defer closeH3RequestTestConn(t, conn)
 	control := h3ControlStream(ctx, conn)?
 	if _, serr := readH3Settings(control); serr != nil {
 		return serr
 	}
 	deadline, _ := ctx.Deadline()
-	// The connection owns its control stream for the connection lifetime;
-	// closing that stream is an HTTP/3 critical-stream protocol error.
-	//logos:allow(correctness::unclosed_io_closer)
 	clientCtl := conn.OpenUniStreamSync(ctx)?
+	defer func() {
+		closeH3RequestTestConn(t, conn)
+		if cerr := clientCtl.Close(); cerr != nil {
+			t.Errorf("close client control stream: %v", cerr)
+		}
+	}()
 	clientCtl.SetWriteDeadline(deadline)?
 	if _, werr := clientCtl.Write(http3.AppendH3FrameHeaderForTest([]byte{0}, 4, 0)); werr != nil {
 		return werr
@@ -954,8 +965,6 @@ func TestH3RefusesExtendedConnect(t *testing.T) {
 		t.Fatal("cert pool missing")
 		return
 	}
-	tr := http3peer.NewTransport(&tls.Config{RootCAs: pool})
-	t.Cleanup(func() { closeH3Transport(t, tr) })
 	s := startH3Server(t, r, cert, 2*time.Second)
 	if s == nil {
 		t.Fatal("server did not start")
@@ -966,7 +975,9 @@ func TestH3RefusesExtendedConnect(t *testing.T) {
 		t.Fatal("no UDP bound address")
 		return
 	}
-	h3ExtendedConnectClientRefusal(t, tr, "https://"+udpAddr+"/tunnel")
+	tr := http3peer.NewTransport(&tls.Config{RootCAs: pool})
+	defer closeH3Transport(t, tr)
+	h3ExtendedConnectClientRefusal(t, pool, udpAddr, "https://"+udpAddr+"/tunnel")
 	pctx, pcancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer pcancel()
 	if perr := probeH3DirectExtendedConnect(pctx, t, pool, udpAddr); perr != nil {
