@@ -132,14 +132,13 @@ func mustGroupMSSQLForeignKeyRows(t *testing.T, raw [][]string) []string {
 	return got
 }
 
-func TestMSSQLFingerprintGroupingCompat100IncludesAndForeignKeys(t *testing.T) {
+func TestMSSQLFingerprintGroupingCompat100Includes(t *testing.T) {
 	mssqlSQL := strings.ToUpper(strings.Join(migrate.FingerprintQueriesForTest(db.MSSQL{}), "\n"))
 	for _, forbidden := range []string{"STRING_AGG", "WITHIN GROUP", "CONCAT("} {
 		if strings.Contains(mssqlSQL, forbidden) {
 			t.Fatalf("MSSQL fingerprint query contains %q, breaking compat level 100", forbidden)
 		}
 	}
-
 	incA := mustGroupMSSQLIndexRows(t, [][]string{
 		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "1", "1", "0", "0", "id"},
 		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "0", "2", "1", "0", "quantity"},
@@ -153,7 +152,6 @@ func TestMSSQLFingerprintGroupingCompat100IncludesAndForeignKeys(t *testing.T) {
 	if !slices.Equal(incA, incB) {
 		t.Fatalf("reordered INCLUDE columns changed fingerprint:\nA=%v\nB=%v", incA, incB)
 	}
-
 	keySwap := mustGroupMSSQLIndexRows(t, [][]string{
 		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "2", "1", "0", "0", "a"},
 		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "1", "2", "0", "0", "b"},
@@ -165,7 +163,9 @@ func TestMSSQLFingerprintGroupingCompat100IncludesAndForeignKeys(t *testing.T) {
 	if slices.Equal(keyOrig, keySwap) {
 		t.Fatalf("reordered key columns produced identical fingerprint: %v", keyOrig)
 	}
+}
 
+func TestMSSQLFingerprintGroupingForeignKeys(t *testing.T) {
 	fkA := mustGroupMSSQLForeignKeyRows(t, [][]string{
 		{"901", "child", "FK__child__parent__111", "1", "dbo", "parent", "NO_ACTION", "NO_ACTION", "1", "parent_id", "id", "0", "0"},
 	})
