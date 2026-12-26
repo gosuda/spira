@@ -818,6 +818,29 @@ func TestLaterInGroupInsideTableStructureIsRejected(t *testing.T) {
 	}
 }
 
+func TestLaterInsideARawTextElementIsRejected(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style"} {
+		var b bytes.Buffer
+		err := view.Render(t.Context(), &b, view.El(parent, tableRowLater()))
+		if err == nil {
+			t.Fatalf("Later inside <%s> rendered without error", parent)
+			return
+		}
+		if !strings.Contains(err.Error(), "parses its content as text") {
+			t.Fatalf("Later inside <%s>: error %q, want it to carry %q", parent, err.Error(), "parses its content as text")
+			return
+		}
+		if strings.Contains(b.String(), "spira-slot") {
+			t.Fatalf("Later inside <%s> wrote a slot element despite the error", parent)
+			return
+		}
+		if err := view.CheckSlots(view.El(parent, tableRowLater())); err == nil || !strings.Contains(err.Error(), "parses its content as text") {
+			t.Fatalf("CheckSlots of Later inside <%s>: error %v, want the raw-text rejection", parent, err)
+			return
+		}
+	}
+}
+
 func TestSlotInsideAFailedResultNeverRuns(t *testing.T) {
 	summaryRan := false
 	summary := &view.Later{Fallback: view.T("sf"), Resolve: func(ctx context.Context) (view.Node, error) {

@@ -1,0 +1,76 @@
+package resilience_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestShrinkingTheWindowStartsANewHistory(t *testing.T) {
+	brk := &resilience.Breaker{Window: 4, FailureRate: 1, OpenFor: time.Hour}
+	pol := resilience.Policy{Timeout: time.Second, Breaker: brk}
+	for range 4 {
+		if _, err := resilience.Do(t.Context(), pol, succeeding); err != nil {
+			t.Fatalf("warm-up success: %v", err)
+		}
+	}
+	brk.Window = 2
+	for i := range 2 {
+		if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, boom) {
+			t.Fatalf("failure %d err = %v, want boom", i, err)
+		}
+	}
+	if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("err = %v, want ErrCircuitOpen after two failures in a size-two window", err)
+	}
+}
+
+func TestGrowingTheWindowStartsANewHistory(t *testing.T) {
+	brk := &resilience.Breaker{Window: 2, FailureRate: 1, OpenFor: time.Hour}
+	pol := resilience.Policy{Timeout: time.Second, Breaker: brk}
+	if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	brk.Window = 3
+	for i := range 2 {
+		if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, boom) {
+			t.Fatalf("failure %d err = %v, want boom", i, err)
+		}
+	}
+	if _, err := resilience.Do(t.Context(), pol, succeeding); err != nil {
+		t.Fatalf("a two-of-three window must not trip, but a retained history would have tripped it: %v", err)
+	}
+}
+
+func TestAWindowBelowOneBehavesAsOne(t *testing.T) {
+	brk := &resilience.Breaker{Window: 0, FailureRate: 1, OpenFor: time.Hour}
+	pol := resilience.Policy{Timeout: time.Second, Breaker: brk}
+	if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
+	}
+	if _, err := resilience.Do(t.Context(), pol, succeeding); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("err = %v, want ErrCircuitOpen from a window below one", err)
+	}
+}
+
+func TestResizingKeepsTheHistoryBounded(t *testing.T) {
+	brk := &resilience.Breaker{Window: 8, FailureRate: 1, OpenFor: time.Hour}
+	pol := resilience.Policy{Timeout: time.Second, Breaker: brk}
+	for round := range 20 {
+		brk.Window = 2 + round%7
+		if _, err := resilience.Do(t.Context(), pol, succeeding); err != nil {
+			t.Fatalf("round %d success: %v", round, err)
+		}
+	}
+	brk.Window = 2
+	for i := range 2 {
+		if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, boom) {
+			t.Fatalf("failure %d err = %v, want boom", i, err)
+		}
+	}
+	if _, err := resilience.Do(t.Context(), pol, succeeding); !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("err = %v, want the circuit to stay tripped after repeated resizes", err)
+	}
+}

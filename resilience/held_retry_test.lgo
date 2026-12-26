@@ -1,0 +1,77 @@
+package resilience_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestHeldRetryDoesNotSendAfterTheCircuitOpens(t *testing.T) {
+	breaker := &resilience.Breaker{Window: 2, FailureRate: 0.5, OpenFor: time.Hour}
+	failing := resilience.Policy{
+		Timeout: time.Second,
+		Retry:   resilience.Retry{Attempts: 1},
+		Breaker: breaker,
+	}
+	sent := 0
+	policy := resilience.Policy{
+		Timeout: time.Second,
+		Retry:   resilience.Retry{Attempts: 2, Base: time.Millisecond, Max: time.Millisecond},
+		Breaker: breaker,
+		BeforeAttempt: func(ctx context.Context) error {
+			for range 2 {
+				if _, err := resilience.Do(ctx, failing, func(context.Context) (int, error) {
+					return 0, errors.New("upstream failed")
+				}); err == nil {
+					t.Error("failing call reported no error")
+				}
+			}
+			return nil
+		},
+	}
+	_, err := resilience.Do(context.Background(), policy, func(context.Context) (int, error) {
+		sent++
+		return 1, nil
+	})
+	if sent != 0 {
+		t.Fatalf("a held retry ran the call %d times after the circuit opened, want 0", sent)
+	}
+	if !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("err = %v, want ErrCircuitOpen", err)
+	}
+}
+
+func TestPanickingHookReleasesTheProbe(t *testing.T) {
+	breaker := &resilience.Breaker{Window: 1, FailureRate: 0.5, OpenFor: 0}
+	open := resilience.Policy{Timeout: time.Second, Retry: resilience.Retry{Attempts: 1}, Breaker: breaker}
+	if _, err := resilience.Do(context.Background(), open, func(context.Context) (int, error) {
+		return 0, errors.New("upstream failed")
+	}); err == nil {
+		t.Fatal("failing call reported no error")
+	}
+	panicPolicy := resilience.Policy{Timeout: time.Second, Breaker: breaker, BeforeAttempt: func(context.Context) error {
+		panic("hook exploded")
+	}}
+	func() {
+		defer func() {
+			if recovered := recover(); recovered == nil {
+				t.Error("a panicking hook did not propagate")
+			}
+		}()
+		if _, err := resilience.Do(context.Background(), panicPolicy, func(context.Context) (int, error) { return 1, nil }); err != nil { t.Errorf("panicking hook returned %v", err) }
+	}()
+	recovered := resilience.Policy{Timeout: time.Second, Retry: resilience.Retry{Attempts: 1}, Breaker: breaker}
+	ran := 0
+	if _, err := resilience.Do(context.Background(), recovered, func(context.Context) (int, error) {
+		ran++
+		return 1, nil
+	}); err != nil {
+		t.Fatalf("call after a recovered hook panic: %v", err)
+	}
+	if ran != 1 {
+		t.Fatalf("calls after a recovered hook panic = %d, want 1", ran)
+	}
+}

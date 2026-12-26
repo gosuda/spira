@@ -1,0 +1,29 @@
+package openai_test
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/gosuda/spira/ai/openai"
+)
+
+func TestCutStreamDiscardsAnUnfinishedToolCall(t *testing.T) {
+	rec := &recorder{}
+	srv := rec.serve(t, http.StatusOK, "text/event-stream", sseToolFragments[:len(sseToolFragments)-len("data: [DONE]\n\n")])
+	var parts int
+	var cut error
+	for chunk, err := range testClient(srv).Stream(t.Context(), askHello()) {
+		if err != nil {
+			cut = err
+			continue
+		}
+		if chunk.Part != nil { parts++ }
+	}
+	if !errors.Is(cut, openai.ErrProviderStreamCut) {
+		t.Fatalf("cut = %v, want the stream cut error", cut)
+	}
+	if parts != 0 {
+		t.Fatalf("parts = %d, want none from a cut stream", parts)
+	}
+}

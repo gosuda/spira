@@ -4,6 +4,9 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/gosuda/spira/resilience"
+	"github.com/gosuda/spira/web"
 )
 
 func CutEscapedSuffixForTest(path string, mounted string) string {
@@ -16,4 +19,8 @@ func HeadersLateForTest(done time.Time, deadline time.Time) bool {
 
 func PeekEmptyForTest(req *http.Request, wait time.Duration) (bool, io.ReadCloser, error?) {
 	return peekEmpty(req, wait)
+}
+
+func MountWithAfterHeader(r *web.Router, routes []Route, policy resilience.Policy, hook func()) {
+	mountWith(r, routes, policy, hook)
 }

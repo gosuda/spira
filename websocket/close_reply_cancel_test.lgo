@@ -1,0 +1,54 @@
+package websocket_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"logos/sync"
+)
+
+func TestCloseReplyWriteReportsCancellation(t *testing.T) {
+	conn, peer := hijackedPipe(t)
+	defer func() {
+		if err := peer.Close(); err != nil {
+			t.Logf("close peer: %v", err)
+		}
+	}()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var fired sync.Locked[bool]
+	watchdog := time.AfterFunc(2*time.Second, func() { fired.WithLock(func(v *bool) { *v = true }); if cerr := peer.Close(); cerr != nil { t.Logf("watchdog close peer: %v", cerr) } })
+	var nextErr sync.Locked[error]
+	run := func() error {
+		go group (t.Context()) {
+			go func() {
+				if _, err := peer.Write([]byte{0x88, 0x80, 0x01, 0x02, 0x03, 0x04}); err != nil {
+					t.Errorf("write close frame: %v", err)
+				}
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
+			_, _, err := conn.Next(ctx)
+			nextErr.WithLock(func(slot *error) { *slot = err })
+		}
+		return nil
+	}
+	if err := run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	watchdog.Stop()
+	var didFire bool
+	fired.WithLock(func(v *bool) { didFire = *v })
+	if didFire {
+		t.Fatalf("cancellation did not unblock Next within 2s")
+	}
+
+	var got error
+	nextErr.WithLock(func(slot *error) { got = *slot })
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("Next err = %v, want context.Canceled", got)
+	}
+}

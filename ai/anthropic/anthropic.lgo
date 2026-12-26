@@ -87,10 +87,9 @@ func (c *Client) Chat(ctx context.Context, req ai.Request) (ai.Reply, error) {
 	if retry := c.Policy.Retry; retry != nil {
 		budget = retry.Max
 	}
-	out, err := resilience.Do[chatResponse](ctx, c.Policy, func(actx context.Context) (chatResponse, error) {
-		if err := holdUntil(ctx, hold); err != nil {
-			return chatResponse{}, ErrProviderError.Wrap(err)
-		}
+	policy := c.attemptPolicy()
+	policy.BeforeAttempt = chainHooks(policy.BeforeAttempt, func(ctx context.Context) error { return holdUntil(ctx, hold) })
+	out, err := resilience.Do[chatResponse](ctx, policy, func(actx context.Context) (chatResponse, error) {
 		value, err := c.post(actx, payload, budget)
 		if err == nil {
 			return value, nil
@@ -125,7 +124,8 @@ func (c *Client) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 	var hold time.Time
 	outerCtx, cancelOuter := context.WithCancelCause(ctx)
 	defer cancelOuter(nil)
-	policy := c.streamPolicy()
+	policy := c.attemptPolicy()
+	policy.BeforeAttempt = chainHooks(policy.BeforeAttempt, func(ctx context.Context) error { return holdUntil(ctx, hold) })
 	head, err := resilience.Do[streamHead](ctx, policy, c.headCall(headAttempt{ctx: ctx, payload: payload, budget: budget, hold: &hold, outer: outerCtx}))
 	if err != nil {
 		yield ai.Chunk{}, err
@@ -143,7 +143,7 @@ func (c *Client) Stream(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 	}
 }
 
-func (c *Client) streamPolicy() resilience.Policy {
+func (c *Client) attemptPolicy() resilience.Policy {
 	policy := c.Policy
 	if policy.Timeout <= 0 {
 		policy.Timeout = 10 * time.Second
@@ -161,9 +161,6 @@ type headAttempt struct {
 
 func (c *Client) headCall(a headAttempt) func(actx context.Context) (streamHead, error) {
 	return func(actx context.Context) (streamHead, error) {
-		if err := holdUntil(a.ctx, *a.hold); err != nil {
-			return streamHead{}, ErrProviderError.Wrap(err)
-		}
 		streamCtx, stop := context.WithCancelCause(a.outer)
 		detach := context.AfterFunc(actx, func() { stop(context.Cause(actx)) })
 		status, header, body, derr := c.do(streamCtx, a.payload)
@@ -361,6 +358,17 @@ func sameOrigin(a *url.URL, b *url.URL) bool {
 }
 
 var errRedirects = errors.New("ai/anthropic: stopped after 10 redirects")
+
+func chainHooks(first, second func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if first != nil {
+			if err := first(ctx); err != nil {
+				return err
+			}
+		}
+		return second(ctx)
+	}
+}
 
 func holdUntil(ctx context.Context, at time.Time) error {
 	wait := time.Until(at)

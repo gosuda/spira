@@ -921,3 +921,154 @@ func TestGatewayClientDeadlineFailsFast(t *testing.T) {
 		return
 	}
 }
+
+type fetchResult struct {
+	status int
+	body   string
+	err    error
+}
+
+func getStatusBody(ctx context.Context, url string) fetchResult {
+	req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if rerr != nil {
+		return fetchResult{err: rerr}
+	}
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return fetchResult{err: err}
+	}
+	data, rerr := io.ReadAll(resp.Body)
+	cerr := resp.Body.Close()
+	result := fetchResult{status: resp.StatusCode, body: string(data), err: rerr}
+	if result.err == nil {
+		result.err = cerr
+	}
+	return result
+}
+
+func TestOnTimeHeadersSurviveTimerReleasedDuringFetchPause(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write([]byte("on-time")); err != nil {
+			t.Errorf("upstream write: %v", err)
+		}
+	}))
+	t.Cleanup(up.Close)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	gw := servePausedGateway(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 300 * time.Millisecond}, func() {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	})
+	t.Cleanup(func() { guardClose(release) })
+	fetched := make(chan fetchResult, 1)
+	g, _ := rt.NewGroup(t.Context(), 1)
+	g.Go(func(ctx context.Context) error {
+		result := getStatusBody(ctx, gw.URL + "/shop/x")
+		select {
+		case fetched <- result:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fetch never reached the after-headers pause")
+	}
+	time.Sleep(600 * time.Millisecond)
+	guardClose(release)
+	var result fetchResult
+	select {
+	case result = <-fetched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the client call never returned after the fetch resumed")
+	}
+	if werr := g.Wait(); werr != nil {
+		t.Fatalf("client group: %v", werr)
+	}
+	if result.err != nil {
+		t.Fatalf("client GET: %v", result.err)
+	}
+	if result.status != http.StatusOK {
+		t.Fatalf("status=%d want 200", result.status)
+	}
+	if result.body != "on-time" {
+		t.Fatalf("body=%q want on-time", result.body)
+	}
+}
+
+func TestLateResponseLosingToHeaderTimeoutIsAbandoned(t *testing.T) {
+	reached := make(chan struct{}, 1)
+	abandoned := make(chan error, 1)
+	up := httptest.NewServer(lateUpstream(reached, abandoned))
+	t.Cleanup(up.Close)
+	gw := serveGateway(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 200 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gw.URL+"/shop/x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := &http.Client{Timeout: 3 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProblem(t, resp, "a response that lost to the header timeout")
+	select {
+	case <-reached:
+	default:
+		t.Fatal("the upstream never saw the request")
+	}
+	select {
+	case werr := <-abandoned:
+		if werr == nil {
+			t.Fatal("the upstream wrote its late response without error: the gateway did not abandon it")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the upstream never reported its abandoned write")
+	}
+}
+
+func lateUpstream(reached chan struct{}, abandoned chan error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case reached <- struct{}{}:
+		case <-r.Context().Done():
+			return
+		}
+		select {
+		case <-time.After(400 * time.Millisecond):
+			report(abandoned, writeLate(w))
+		case <-r.Context().Done():
+			select {
+			case abandoned <- r.Context().Err():
+			default:
+			}
+			return
+		}
+	}
+}
+
+func writeLate(w http.ResponseWriter) error {
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write([]byte("late"))
+	if err == nil {
+		err = http.NewResponseController(w).Flush()
+	}
+	return err
+}
+
+func report(ch chan error, err error) {
+	select {
+	case ch <- err:
+	default:
+	}
+}

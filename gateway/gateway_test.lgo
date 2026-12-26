@@ -89,6 +89,12 @@ func serveGateway(t *testing.T, routes []gateway.Route, policy resilience.Policy
 	})
 }
 
+func servePausedGateway(t *testing.T, routes []gateway.Route, policy resilience.Policy, hook func()) *httptest.Server {
+	return serveRoutes(t, func(r *web.Router) {
+		gateway.MountWithAfterHeader(r, routes, policy, hook)
+	})
+}
+
 func plainPolicy() resilience.Policy {
 	return resilience.Policy{Timeout: 2 * time.Second}
 }

@@ -3,6 +3,7 @@ package web
 import (
 	"crypto/tls"
 	"net"
+	"net/http"
 )
 
 func CloneTLSForTest(s *Server) *tls.Config? {
@@ -39,4 +40,16 @@ func (s *Server) BoundAddrForTest() string {
 		return ""
 	}
 	return run.listener.Addr().String()
+}
+
+func NewStatusWriterForTest(inner http.ResponseWriter, req *http.Request) http.ResponseWriter {
+	return newStatusWriter(inner, req)
+}
+
+func RecordedStatusForTest(w http.ResponseWriter) (int, bool) {
+	s, ok := w.(*statusWriter)
+	if !ok {
+		return 0, false
+	}
+	return s.status, s.wrote
 }

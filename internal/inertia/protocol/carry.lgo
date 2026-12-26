@@ -83,7 +83,7 @@ func (s *requestState) finish(ex *web.Context) error {
 	}
 	c := http.Cookie{Name: cookieName, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: -1}
 	if s.rendered {
-		if !s.received {
+		if !s.received || ex.Request.Method == http.MethodHead {
 			return nil
 		}
 	} else {

@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/gosuda/spira/ai"
 	"github.com/gosuda/spira/db"
@@ -32,6 +33,35 @@ func SessionClaim(d db.Dialect) string {
 
 func SessionNewestBoundary(d db.Dialect) string {
 	return stmtsFor(d).newestBoundary
+}
+
+func SessionSelectAfter(d db.Dialect) string {
+	return stmtsFor(d).selectAfter
+}
+
+func SessionBoundarySeq(ctx context.Context, s *SQLStore, id string) (int64, error) {
+	stmts := stmtsFor(s.Pool.Dialect())
+	bound, err := db.One[boundaryRow](ctx, s.Pool, stmts.newestBoundary, keyArg(stmts, id), string(EventCompaction), 1)
+	if err != nil {
+		return 0, err
+	}
+	if bound == nil {
+		return 0, nil
+	}
+	return (bound ?? boundaryRow{}).Seq, nil
+}
+
+func SessionActiveAfter(ctx context.Context, s *SQLStore, id string, after int64) ([]ai.Message, error) {
+	stmts := stmtsFor(s.Pool.Dialect())
+	rows, err := db.Query[eventRow](ctx, s.Pool, stmts.selectAfter, keyArg(stmts, id), after)
+	if err != nil {
+		return nil, fmt.Errorf("ai/session: active after boundary: %w", err)
+	}
+	msgs, err := activeRows(rows)
+	if err != nil {
+		return nil, fmt.Errorf("ai/session: active after boundary: %w", err)
+	}
+	return msgs, nil
 }
 
 func SessionTables(d db.Dialect) (string, string) {

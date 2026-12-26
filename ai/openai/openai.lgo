@@ -566,15 +566,6 @@ func streamEnd(ctx context.Context, err error, state *streamState) iter.Seq2[ai.
 		yield ai.Chunk{}, ErrProviderStreamCut.Wrap(cause)
 		return
 	}
-	for chunk, cerr := range endOfStream(state) {
-		yield chunk, cerr
-	}
-}
-
-func endOfStream(state *streamState) iter.Seq2[ai.Chunk, error] {
-	for chunk, cerr := range state.flushCalls() {
-		yield chunk, cerr
-	}
 	yield ai.Chunk{}, ErrProviderStreamCut.Err()
 }
 

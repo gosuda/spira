@@ -157,6 +157,7 @@ area base br col embed hr img input link meta param source track wbr
 - `view: island %s props: <cause>` when `Props` does not encode.
 - `view: island %s props must encode to a JSON object` when the encoding is not an object.
 - `view: Later inside <%s>: a browser moves a slot element out of this parent; defer the whole <%s>` for a banned parent.
+- `view: Later inside <%s>: this parent parses its content as text, so the placeholder cannot become an element; defer the whole <%s>` for `textarea`, `title`, `script` and `style`.
 - `view: slot %s: <cause>` for a resolver error or a slot write error.
 - `resolver panicked: %v` is the cause when a resolver panics.
 

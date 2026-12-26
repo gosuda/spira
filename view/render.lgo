@@ -409,6 +409,14 @@ func parentForbidsSlot(parent string) bool {
 	case "table", "thead", "tbody", "tfoot", "tr", "colgroup", "select":
 		return true
 	}
+	return rawTextParent(parent)
+}
+
+func rawTextParent(parent string) bool {
+	switch strings.ToLower(parent) {
+	case "textarea", "title", "script", "style":
+		return true
+	}
 	return false
 }
 
@@ -427,6 +435,9 @@ func writeSlot(w io.Writer, l *Later, q *slotQueue, parent string) error {
 }
 
 func laterInside(parent string) error {
+	if rawTextParent(parent) {
+		return fmt.Errorf("view: Later inside <%s>: this parent parses its content as text, so the placeholder cannot become an element; defer the whole <%s>", parent, parent)
+	}
 	return fmt.Errorf("view: Later inside <%s>: a browser moves a slot element out of this parent; defer the whole <%s>", parent, parent)
 }
 

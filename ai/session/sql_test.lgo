@@ -1130,6 +1130,11 @@ func TestSessionStatementsUsePlaceholders(t *testing.T) {
 			t.Fatalf("boundary = %q, want limit", s)
 		}
 	}
+	for _, d := range []db.Dialect{db.SQLite{}, db.Postgres{}, db.MySQL{}, db.MSSQL{}} {
+		if s := session.SessionSelectAfter(d); !strings.Contains(s, "seq >") || !strings.Contains(s, "ORDER BY seq") {
+			t.Fatalf("select after = %q, want seq > and ORDER BY seq", s)
+		}
+	}
 }
 
 func TestSessionClaimAdmitsOneWinnerSQLite(t *testing.T) {
@@ -1319,4 +1324,100 @@ func sqlSQLitePair(t *testing.T) (*db.Pool, *db.Pool) {
 	sqlStop(t, first)
 	sqlStop(t, second)
 	return first, second
+}
+
+type activeSnapshotCase struct {
+	name         string
+	summaries    [][]ai.Message
+	reply        bool
+	compactOther bool
+	want         []ai.Message
+	wantOther    []ai.Message
+}
+
+func sqlCompact(t *testing.T, b session.Store, id string, summary []ai.Message) {
+	t.Helper()
+	ok, err := b.Compact(t.Context(), id, sqlVersion(t, b, id), session.Boundary{Summary: summary})
+	if err != nil {
+		t.Fatalf("Compact(%s): %v", id, err)
+		return
+	}
+	if !ok {
+		t.Fatalf("Compact(%s) returned false", id)
+		return
+	}
+}
+
+func sqlRequireMessages(t *testing.T, got []ai.Message, want []ai.Message) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("messages = %+v, want %+v", got, want)
+		return
+	}
+	for i := range got {
+		if !sqlMessageEqual(got[i], want[i]) {
+			t.Fatalf("message %d = %+v, want %+v", i, got[i], want[i])
+			return
+		}
+	}
+}
+
+func activeSnapshotCases() []activeSnapshotCase {
+	old := sqlUser("old")
+	otherOld := sqlUser("other-old")
+	reply := sqlUser("reply")
+	summaryA := sqlAssistant("A")
+	summaryB := sqlAssistant("B")
+	otherSummary := sqlAssistant("other-summary")
+	return []activeSnapshotCase{
+		{name: "reply without compaction", reply: true, want: []ai.Message{old, reply}, wantOther: []ai.Message{otherOld}},
+		{name: "compaction with summary", summaries: [][]ai.Message{{summaryA}}, want: []ai.Message{summaryA}, wantOther: []ai.Message{otherOld}},
+		{name: "empty compaction", summaries: [][]ai.Message{nil}, want: []ai.Message{}, wantOther: []ai.Message{otherOld}},
+		{name: "empty compaction then reply", summaries: [][]ai.Message{nil}, reply: true, want: []ai.Message{reply}, wantOther: []ai.Message{otherOld}},
+		{name: "two boundaries then reply", summaries: [][]ai.Message{{summaryA}, {summaryB}}, reply: true, want: []ai.Message{summaryB, reply}, wantOther: []ai.Message{otherOld}},
+		{name: "unrelated session", compactOther: true, reply: true, want: []ai.Message{old, reply}, wantOther: []ai.Message{otherSummary}},
+	}
+}
+
+func runActiveSnapshotCase(t *testing.T, reader *session.SQLStore, writer *session.SQLStore, c activeSnapshotCase) {
+	t.Helper()
+	id := t.Name() + "/a"
+	other := t.Name() + "/b"
+	sqlEnsure(t, reader, id)
+	sqlEnsure(t, reader, other)
+	sqlAppend(t, reader, sqlMessageOf(id+"/e1", id, sqlUser("old")))
+	sqlAppend(t, reader, sqlMessageOf(other+"/e1", other, sqlUser("other-old")))
+	after, err := session.SessionBoundarySeq(t.Context(), reader, id)
+	if err != nil {
+		t.Fatalf("SessionBoundarySeq: %v", err)
+		return
+	}
+	for _, summary := range c.summaries {
+		sqlCompact(t, writer, id, summary)
+	}
+	if c.compactOther {
+		sqlCompact(t, writer, other, []ai.Message{sqlAssistant("other-summary")})
+	}
+	if c.reply {
+		sqlAppend(t, writer, sqlMessageOf(id+"/e2", id, sqlUser("reply")))
+	}
+	got, err := session.SessionActiveAfter(t.Context(), reader, id, after)
+	if err != nil {
+		t.Fatalf("SessionActiveAfter: %v", err)
+		return
+	}
+	sqlRequireMessages(t, got, c.want)
+	sqlRequireMessages(t, sqlActive(t, writer, id), c.want)
+	sqlRequireMessages(t, sqlActive(t, writer, other), c.wantOther)
+}
+
+func TestActiveSnapshotAcrossCompactionSQLite(t *testing.T) {
+	readerPool, writerPool := sqlSQLitePair(t)
+	reader := sqlFixedStore(readerPool)
+	writer := sqlFixedStore(writerPool)
+	for _, c := range activeSnapshotCases() {
+		t.Run(c.name, func(t *testing.T) {
+			runActiveSnapshotCase(t, reader, writer, c)
+		})
+	}
 }

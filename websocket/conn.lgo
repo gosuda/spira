@@ -411,10 +411,12 @@ func (c *Conn) nextHijacked(ctx context.Context, fired func() bool) (Kind, []byt
 }
 
 func (c *Conn) nextMessage(ctx context.Context) (Kind, []byte, error) {
+	_, hasDeadline := ctx.Deadline()
+	reportCtxErr := c.stream != nil || !hasDeadline
 	for {
 		k, payload, err := c.engine.next()
 		if err != nil {
-			if c.stream != nil && ctx.Err() != nil {
+			if reportCtxErr && ctx.Err() != nil {
 				return 0, nil, errors.Join(ctx.Err(), c.closeConn())
 			}
 			return 0, nil, c.failClosed(ctx, err)
@@ -424,6 +426,9 @@ func (c *Conn) nextMessage(ctx context.Context) (Kind, []byte, error) {
 		}
 		done, kind, perr := c.dispatch(ctx, k, payload)
 		if perr != nil {
+			if reportCtxErr && ctx.Err() != nil {
+				return 0, nil, errors.Join(ctx.Err(), perr, c.closeConn())
+			}
 			return 0, nil, perr
 		}
 		if done {
@@ -633,6 +638,9 @@ func (c *Conn) joinStreamCancellation(ctx context.Context, operationErr *error) 
 		cleanup.Wait()
 		if closeErr != nil {
 			*operationErr = errors.Join(*operationErr, closeErr)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			*operationErr = errors.Join(*operationErr, ctxErr)
 		}
 	}
 }

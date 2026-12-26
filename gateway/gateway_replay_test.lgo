@@ -3,6 +3,7 @@ package gateway_test
 import (
 	"bufio"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -138,6 +139,123 @@ func TestStalledUploadGetsATimelyRefusal(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("the upstream saw %d requests, want 0: a stalled upload must never leave\n%s", hits.Load(), grd.report())
+		return
+	}
+}
+
+type bytePlusErrorBody struct {
+	err  error
+	done bool
+}
+
+func (b *bytePlusErrorBody) Read(p []byte) (int, error) {
+	if b.done {
+		return 0, io.EOF
+	}
+	b.done = true
+	if len(p) > 0 {
+		p[0] = 'x'
+	}
+	return 1, b.err
+}
+
+func (b *bytePlusErrorBody) Close() error {
+	return nil
+}
+
+func TestUnknownLengthBytePlusErrorNeverReachesUpstream(t *testing.T) {
+	grd := newRequestGuard(t)
+	var hits atomic.Int64
+	up := countingUpstream(t, grd, &hits)
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 2 * time.Second})
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/shop/order", nil)
+	req.Header.Set("X-Spira-Test", t.Name())
+	req.Body = &bytePlusErrorBody{err: io.ErrUnexpectedEOF}
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d want 502 for a byte-plus-error body", rec.Code)
+		return
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("the upstream saw %d requests, want 0: a body the gateway could not read must never leave\n%s", hits.Load(), grd.report())
+		return
+	}
+}
+
+func TestUnknownLengthBytePlusEOFDeliversByteOnce(t *testing.T) {
+	notes := make(chan string, 1)
+	var hits atomic.Int64
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		body, rerr := io.ReadAll(r.Body)
+		if rerr != nil {
+			http.Error(w, rerr.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case notes <- string(body):
+		default:
+		}
+		if _, werr := w.Write(body); werr != nil { t.Errorf("upstream write: %v", werr); return }
+	}))
+	t.Cleanup(up.Close)
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/shop", To: []string{up.URL}}}, resilience.Policy{Timeout: 2 * time.Second})
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/shop/order", nil)
+	req.Header.Set("X-Spira-Test", t.Name())
+	req.Body = &bytePlusErrorBody{err: io.EOF}
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d want 200 for a byte-plus-EOF body", rec.Code)
+		return
+	}
+	if got := rec.Body.String(); got != "x" {
+		t.Fatalf("response body=%q want %q once", got, "x")
+		return
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("the upstream saw %d requests, want 1", hits.Load())
+		return
+	}
+	select {
+	case note := <-notes:
+		if note != "x" {
+			t.Fatalf("upstream body=%q want %q once", note, "x")
+			return
+		}
+	default:
+		t.Fatalf("the upstream saw no body, want %q once", "x")
+		return
+	}
+	select {
+	case note := <-notes:
+		t.Fatalf("the upstream saw extra body %q, want %q once", note, "x")
+		return
+	default:
+	}
+}
+
+func TestUnknownLengthEmptyEOFPostIsNotReplayed(t *testing.T) {
+	dead := deadUpstream(t)
+	grd := newRequestGuard(t)
+	var liveHits atomic.Int64
+	live := countingUpstream(t, grd, &liveHits)
+	r := replayRouter(t, []gateway.Route{{PathPrefix: "/shop", To: []string{dead, live.URL}}}, resilience.Policy{Timeout: 2 * time.Second})
+	req := httptest.NewRequest(http.MethodPost, "http://example.com/shop/order", nil)
+	req.Header.Set("X-Spira-Test", t.Name())
+	req.Body = &failFirstRead{err: io.EOF}
+	req.ContentLength = -1
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status=%d want 502 for an empty unknown-length POST that cannot be replayed", rec.Code)
+		return
+	}
+	if liveHits.Load() != 0 {
+		t.Fatalf("the live upstream saw %d requests, want 0: an empty unknown-length POST must never be replayed\n%s", liveHits.Load(), grd.report())
 		return
 	}
 }

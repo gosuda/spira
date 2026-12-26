@@ -1,0 +1,86 @@
+package websocket_test
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"net"
+	"logos/sync"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/websocket"
+)
+
+func hijackedPipe(t *testing.T) (*websocket.Conn, net.Conn) {
+	t.Helper()
+	socket, peer := net.Pipe()
+	rw := bufio.NewReadWriter(bufio.NewReader(socket), bufio.NewWriter(socket))
+	conn := websocket.ServeHijacked(socket, rw, "", 1<<20)
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Logf("close conn: %v", err)
+		}
+		if err := peer.Close(); err != nil {
+			t.Logf("close peer: %v", err)
+		}
+	})
+	return conn, peer
+}
+
+func TestNextReturnsTheCancellationCauseOnAHijackedConnection(t *testing.T) {
+	conn, peer := hijackedPipe(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var nextErr error
+	var elapsed time.Duration
+	var watchdogFired sync.Locked[bool]
+	run := func() error {
+		go group (t.Context()) {
+			go func() {
+				time.Sleep(20 * time.Millisecond)
+				cancel()
+			}()
+			start := time.Now()
+			// Watchdog: if Next ignores cancellation, close the peer
+			// after 2s so the test fails instead of hanging the suite.
+			watchdog := time.AfterFunc(2*time.Second, func() {
+				watchdogFired.WithLock(func(fired *bool) { *fired = true })
+				if cerr := peer.Close(); cerr != nil {
+					t.Logf("close peer: %v", cerr)
+				}
+			})
+			defer watchdog.Stop()
+			_, _, nextErr = conn.Next(ctx)
+			elapsed = time.Since(start)
+		}
+		return nil
+	}
+	if err := run(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	// If the watchdog fired, it closed the peer, so Next will have
+	// returned that error rather than context.Canceled. Assert on the
+	// returned error in that case, rather than only on elapsed time.
+	fired := false
+	watchdogFired.WithLock(func(v *bool) { fired = *v })
+	if fired && !errors.Is(nextErr, context.Canceled) {
+		t.Fatalf("watchdog fired and Next err = %v, want context.Canceled", nextErr)
+	}
+	if !errors.Is(nextErr, context.Canceled) {
+		t.Fatalf("Next err = %v, want context.Canceled", nextErr)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Next waited %v after cancellation, want a prompt return", elapsed)
+	}
+}
+
+func TestNextReportsAnAlreadyCancelledContext(t *testing.T) {
+	conn, _ := hijackedPipe(t)
+	defer func() { if cerr := conn.Close(); cerr != nil { t.Logf("close conn: %v", cerr) } }()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, err := conn.Next(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Next err = %v, want context.Canceled before any read", err)
+	}
+}

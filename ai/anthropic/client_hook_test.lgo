@@ -1,0 +1,46 @@
+package anthropic_test
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/ai/anthropic"
+	"github.com/gosuda/spira/resilience"
+)
+
+func TestCallerHookStillRuns(t *testing.T) {
+	var hooks sync.Locked[int]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := io.WriteString(w, answerBody); err != nil {
+			t.Errorf("write answer: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy: resilience.Policy{
+			BeforeAttempt: func(context.Context) error {
+				hooks.WithLock(func(v *int) { *v++ })
+				return nil
+			},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := client.Chat(ctx, ask()); err != nil {
+		t.Fatalf("chat with a caller hook: %v", err)
+	}
+	if callCount(&hooks) != 1 {
+		t.Fatalf("caller before-attempt hooks = %d, want exactly 1", callCount(&hooks))
+	}
+}
