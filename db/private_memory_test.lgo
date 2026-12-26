@@ -107,3 +107,10 @@ func TestPrivateMemoryHoldsTheOnlyConnection(t *testing.T) {
 		t.Fatalf("the private database lost its row: %v", after.Err())
 	}
 }
+
+func TestBareMemoryDsnIsPrivateDespiteCacheQuery(t *testing.T) {
+	pool := openPlainPool(t, ":memory:?cache=shared")
+	if got := pool.Stats().MaxOpenConnections; got != 1 {
+		t.Fatalf("max open connections for :memory:?cache=shared = %d, want 1", got)
+	}
+}
