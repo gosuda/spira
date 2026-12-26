@@ -148,4 +148,20 @@ describe("wasm island", () => {
 		}
 		expect(document.getElementById(el.id)).toBe(el);
 	});
+
+	test("passes the validated props text to wasm without a JSON round trip", async () => {
+		installStubs(() => Promise.resolve({ ok: true }));
+		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
+		defineIslands({ [entry]: wasmLoader(entry) });
+		const el = island(entry, '{"ticks":9007199254740993,"limit":9223372036854775807}');
+
+		await vi.waitFor(() => {
+			expect(runCalls.length).toBe(1);
+		});
+		const contract: unknown = Reflect.get(globalThis, "__spiraIsland");
+		expect(contract).toEqual({
+			hostId: el.id,
+			props: '{"ticks":9007199254740993,"limit":9223372036854775807}',
+		});
+	});
 });

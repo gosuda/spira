@@ -80,7 +80,8 @@ let hostSeq = 0;
 export function mount(
 	target: HTMLElement,
 	component: unknown,
-	props: Record<string, unknown>,
+	_props: Record<string, unknown>,
+	raw: string,
 ): undefined {
 	if (!isWasmHandle(component)) {
 		throw new Error(
@@ -97,7 +98,7 @@ export function mount(
 	}
 	Reflect.set(globalThis, "__spiraIsland", {
 		hostId: target.id,
-		props: JSON.stringify(props),
+		props: raw,
 	});
 	for (const child of Array.from(target.childNodes)) {
 		child.remove();

@@ -11,6 +11,7 @@ export type IslandMount = (
 	target: HTMLElement,
 	component: unknown,
 	props: Record<string, unknown>,
+	raw: string,
 ) => IslandCleanup | undefined;
 
 export function tableFromGlob(modules: Record<string, unknown>): IslandTable {
@@ -27,23 +28,23 @@ type Adapter = { ext: string; mount: IslandMount };
 const adapters: Adapter[] = [
 	{
 		ext: ".react.tsx",
-		mount: (target, component, props) =>
-			reactAdapter.mount(target, component, props),
+		mount: (target, component, props, raw) =>
+			reactAdapter.mount(target, component, props, raw),
 	},
 	{
 		ext: ".solid.tsx",
-		mount: (target, component, props) =>
-			solidAdapter.mount(target, component, props),
+		mount: (target, component, props, raw) =>
+			solidAdapter.mount(target, component, props, raw),
 	},
 	{
 		ext: ".svelte",
-		mount: (target, component, props) =>
-			svelteAdapter.mount(target, component, props),
+		mount: (target, component, props, raw) =>
+			svelteAdapter.mount(target, component, props, raw),
 	},
 	{
 		ext: ".wasm",
-		mount: (target, component, props) =>
-			wasmAdapter.mount(target, component, props),
+		mount: (target, component, props, raw) =>
+			wasmAdapter.mount(target, component, props, raw),
 	},
 ];
 
@@ -163,12 +164,13 @@ export class SpiraIslandElement extends HTMLElement {
 			return;
 		}
 		const entry = this.getAttribute("entry") ?? "";
-		const props = parseProps(this.getAttribute("props") ?? "");
+		const rawProps = this.getAttribute("props") ?? "";
+		const props = parseProps(rawProps);
 		if (props === null) {
 			console.error(`spira-island: invalid props for entry "${entry}"`);
 			return;
 		}
-		void this.load(entry, props, this.loadToken);
+		void this.load(entry, props, rawProps, this.loadToken);
 	}
 
 	private reject(message: string): void {
@@ -179,6 +181,7 @@ export class SpiraIslandElement extends HTMLElement {
 	private async load(
 		entry: string,
 		props: Record<string, unknown>,
+		raw: string,
 		token: number,
 	): Promise<void> {
 		const loader = islandTable.get(entry);
@@ -195,7 +198,7 @@ export class SpiraIslandElement extends HTMLElement {
 			for (const child of Array.from(this.childNodes)) {
 				child.remove();
 			}
-			const cleanup = adapter.mount(this, module.default, props);
+			const cleanup = adapter.mount(this, module.default, props, raw);
 			this.mounted = true;
 			if (typeof cleanup === "function") {
 				this.cleanup = cleanup;
