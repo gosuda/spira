@@ -56,3 +56,57 @@ func TestFilePoolExpiresItsIdleConnection(t *testing.T) {
 	}
 	t.Fatalf("idle connections after the idle timeout = %d, want none", pool.Stats().Idle)
 }
+
+func TestCancelledCheckoutReturnsPromptly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool := openPlainPool(t, ":memory:")
+	if _, err := pool.ExecContext(ctx, "CREATE TABLE pending (id INTEGER)"); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := pool.ExecContext(ctx, "INSERT INTO pending VALUES (3)"); err != nil {
+		t.Fatalf("insert row: %v", err)
+	}
+	held, err := pool.QueryContext(ctx, "SELECT id FROM pending")
+	if err != nil {
+		t.Fatalf("hold rows open: %v", err)
+		return
+	}
+	if held == nil {
+		t.Fatal("hold rows open returned no rows")
+		return
+	}
+
+	cancelled, cancelledCancel := context.WithCancel(context.Background())
+	cancelledCancel()
+	started := time.Now()
+	_, werr := pool.ExecContext(cancelled, "INSERT INTO pending VALUES (4)")
+	elapsed := time.Since(started)
+	if werr == nil {
+		t.Fatal("a checkout with a cancelled context succeeded")
+	}
+	if elapsed > time.Second {
+		t.Fatalf("a cancelled checkout took %v", elapsed)
+	}
+
+	if cerr := held.Close(); cerr != nil {
+		t.Fatalf("release rows: %v", cerr)
+	}
+	after, aerr := pool.QueryContext(ctx, "SELECT id FROM pending")
+	if aerr != nil {
+		t.Fatalf("read after release: %v", aerr)
+		return
+	}
+	if after == nil {
+		t.Fatal("read after release returned no rows")
+		return
+	}
+	defer func() {
+		if cerr := after.Close(); cerr != nil {
+			t.Logf("close after rows: %v", cerr)
+		}
+	}()
+	if !after.Next() {
+		t.Fatalf("the private database lost its row: %v", after.Err())
+	}
+}
