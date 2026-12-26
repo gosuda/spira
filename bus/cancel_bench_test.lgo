@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"testing"
 	"time"
@@ -14,7 +15,13 @@ import (
 // afterwards. It uses only the public API so the same file runs against
 // both the baseline and the candidate implementation.
 func BenchmarkSharedCancel(b *testing.B) {
-	const shape = 1024
+	for _, shape := range []int{64, 1024} {
+		b.Run(fmt.Sprintf("subs-%d", shape), func(b *testing.B) { runSharedCancel(b, shape) })
+	}
+}
+
+func runSharedCancel(b *testing.B, shape int) {
+	var completeNanos, publishNanos, iterations int64
 	for b.Loop() {
 		topic := bus.NewTopic[int](shape)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -35,14 +42,19 @@ func BenchmarkSharedCancel(b *testing.B) {
 			}
 		}
 		stopDrain()
-		complete := time.Since(start)
+		completeDur := time.Since(start)
 
 		published := time.Now()
 		topic.Publish(1)
-		publish := time.Since(published)
+		publishDur := time.Since(published)
 
-		b.ReportMetric(float64(complete.Nanoseconds()), "ns/complete")
-		b.ReportMetric(float64(publish.Nanoseconds()), "ns/publish")
+		completeNanos += completeDur.Nanoseconds()
+		publishNanos += publishDur.Nanoseconds()
+		iterations++
 		runtime.KeepAlive(survivor)
 	}
+	// ReportMetric keeps only the last value it is given, so report the
+	// per-iteration averages once after the loop.
+	b.ReportMetric(float64(completeNanos)/float64(iterations), "ns/complete")
+	b.ReportMetric(float64(publishNanos)/float64(iterations), "ns/publish")
 }
