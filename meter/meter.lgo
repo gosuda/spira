@@ -114,6 +114,9 @@ func metricNameChar(c byte) bool {
 
 func checkLabels(labels []string) {
 	for i, l := range labels {
+		if l == "spira_overflow" {
+			panic("meter: label name spira_overflow is reserved")
+		}
 		if l == "" || !labelNameStart(l[0]) {
 			panic("meter: invalid label name " + strconv.Quote(l))
 		}
@@ -125,10 +128,8 @@ func checkLabels(labels []string) {
 				panic("meter: invalid label name " + strconv.Quote(l))
 			}
 		}
-		for k := 0; k < i; k++ {
-			if labels[k] == l {
-				panic("meter: duplicate label name " + strconv.Quote(l))
-			}
+		if slices.Contains(labels[:i], l) {
+			panic("meter: duplicate label name " + strconv.Quote(l))
 		}
 	}
 }
