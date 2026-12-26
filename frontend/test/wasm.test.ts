@@ -153,7 +153,10 @@ describe("wasm island", () => {
 		installStubs(() => Promise.resolve({ ok: true }));
 		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
 		defineIslands({ [entry]: wasmLoader(entry) });
-		const el = island(entry, '{"ticks":9007199254740993,"limit":9223372036854775807}');
+		const el = island(
+			entry,
+			'{"ticks":9007199254740993,"limit":9223372036854775807}',
+		);
 
 		await vi.waitFor(() => {
 			expect(runCalls.length).toBe(1);

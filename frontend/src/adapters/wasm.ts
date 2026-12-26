@@ -77,6 +77,8 @@ function isWasmHandle(value: unknown): value is WasmHandle {
 
 let hostSeq = 0;
 
+const mountGeneration = new WeakMap<HTMLElement, number>();
+
 export function mount(
 	target: HTMLElement,
 	component: unknown,
@@ -100,11 +102,29 @@ export function mount(
 		hostId: target.id,
 		props: raw,
 	});
-	for (const child of Array.from(target.childNodes)) {
+	const fallback = Array.from(target.childNodes);
+	for (const child of fallback) {
 		child.remove();
 	}
-	void component.go.run(component.instance);
+	const generation = (mountGeneration.get(target) ?? 0) + 1;
+	mountGeneration.set(target, generation);
+	const started = component.go.run(component.instance);
+	void started.catch((error: unknown) => {
+		if (mountGeneration.get(target) !== generation || !target.isConnected) {
+			return;
+		}
+		for (const child of Array.from(target.childNodes)) {
+			child.remove();
+		}
+		for (const child of fallback) {
+			target.append(child);
+		}
+		console.error(
+			`spira-island: wasm island ${target.getAttribute("entry") || target.id} failed to run: ${String(error)}`,
+			error,
+		);
+	});
 	// The Go program runs until the page goes away and go.run() cannot be
-	// cancelled, so a removed wasm island has no per-island resource to release.
+	// cancelled, so a running program has no per-island resource to release.
 	return undefined;
 }
