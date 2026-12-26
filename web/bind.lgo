@@ -460,21 +460,17 @@ func BindJSONField[F any](dst *(F), spec BindSpec, body []byte, errs *validate.E
 }
 
 func BindJSONEmptyStructOption[F any](dst *(F)) bool {
-	fields := 0
-	value := false
-	present := false
+	matched := false
 	const if comptime.IsStruct[F]() {
 		const for _, f := range comptime.Fields[F]() {
-			fields++
-			if f.Name == "Value" {
-				value = true
-			}
-			if f.Name == "Present" && BindBoolPointer(any(&dst.[f])) {
-				present = true
+			const if f.Name == "Value" {
+				const if comptime.TypeOf[F]() == comptime.TypeOf[rt.Option[f.Type]]() {
+					matched = true
+				}
 			}
 		}
 	}
-	return fields == 2 && value && present
+	return matched
 }
 
 func BindJSONEmptyLanguageOption[F any](dst *(F)) bool {
@@ -571,7 +567,7 @@ func ValidateBindJSONOptionNull[F any](dst *(F), body []byte) error {
 }
 
 func BindJSONNull(body []byte) bool {
-	return bytes.Equal(bytes.TrimSpace(body), []byte("null"))
+	return bytes.Equal(bytes.Trim(body, " \t\r\n"), []byte("null"))
 }
 
 func RejectNullArrayItems(v jsontext.Value) error {
