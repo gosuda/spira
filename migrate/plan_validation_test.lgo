@@ -132,3 +132,20 @@ func TestFilenameOrderSurvivesNonDefaultCollation(t *testing.T) {
 		t.Fatalf("tables after rollback = %v, want coll_first spira_migrations", got)
 	}
 }
+
+func TestApplyRefusesAPlanWhoseStepsAreNotInFilenameOrder(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool := openPool(t)
+	steps := []migrate.Step{
+		{Name: "a", Up: "CREATE TABLE a (id INTEGER)", Down: "DROP TABLE a"},
+		{Name: "a-b", Up: "CREATE TABLE ab (id INTEGER)", Down: "DROP TABLE ab"},
+	}
+	if err := migrate.Apply(ctx, pool, steps); !errors.Is(err, migrate.ErrOrderMismatch) {
+		t.Fatalf("Apply of a plan outside filename order = %v, want migrate.ErrOrderMismatch", err)
+		return
+	}
+	if got := tableNames(t, pool); slices.Contains(got, "a") || slices.Contains(got, "ab") {
+		t.Fatalf("tables after a refused plan = %v, want neither a nor ab", got)
+	}
+}
