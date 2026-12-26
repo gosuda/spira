@@ -111,3 +111,75 @@ func TestNetworkFingerprintQueriesCoverDimensionsConstraintsAndIndexes(t *testin
 		})
 	}
 }
+
+func TestMSSQLFingerprintGroupingCompat100IncludesAndForeignKeys(t *testing.T) {
+	mssqlSQL := strings.ToUpper(strings.Join(migrate.FingerprintQueriesForTest(db.MSSQL{}), "\n"))
+	for _, forbidden := range []string{"STRING_AGG", "WITHIN GROUP", "CONCAT("} {
+		if strings.Contains(mssqlSQL, forbidden) {
+			t.Fatalf("MSSQL fingerprint query contains %q, breaking compat level 100", forbidden)
+		}
+	}
+
+	incA, err := migrate.GroupMSSQLIndexRowsForTest([][]string{
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "1", "1", "0", "0", "id"},
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "0", "2", "1", "0", "quantity"},
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "0", "3", "1", "0", "price"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLIndexRowsForTest(incA): %v", err)
+	}
+	incB, err := migrate.GroupMSSQLIndexRowsForTest([][]string{
+		{"200", "5", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "1", "1", "0", "0", "id"},
+		{"200", "5", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "0", "2", "1", "0", "price"},
+		{"200", "5", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "0", "3", "1", "0", "quantity"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLIndexRowsForTest(incB): %v", err)
+	}
+	if !slices.Equal(incA, incB) {
+		t.Fatalf("reordered INCLUDE columns changed fingerprint:\nA=%v\nB=%v", incA, incB)
+	}
+
+	keySwap, err := migrate.GroupMSSQLIndexRowsForTest([][]string{
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "2", "1", "0", "0", "a"},
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "1", "2", "0", "0", "b"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLIndexRowsForTest(keySwap): %v", err)
+	}
+	keyOrig, err := migrate.GroupMSSQLIndexRowsForTest([][]string{
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "1", "1", "0", "0", "a"},
+		{"100", "2", "orders", "ix_orders", "0", "NONCLUSTERED", "0", "0", "0", "", "2", "2", "0", "0", "b"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLIndexRowsForTest(keyOrig): %v", err)
+	}
+	if slices.Equal(keyOrig, keySwap) {
+		t.Fatalf("reordered key columns produced identical fingerprint: %v", keyOrig)
+	}
+
+	fkA, err := migrate.GroupMSSQLForeignKeyRowsForTest([][]string{
+		{"901", "child", "FK__child__parent__111", "1", "dbo", "parent", "NO_ACTION", "NO_ACTION", "1", "parent_id", "id"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLForeignKeyRowsForTest(fkA): %v", err)
+	}
+	fkB, err := migrate.GroupMSSQLForeignKeyRowsForTest([][]string{
+		{"902", "child", "FK__child__parent__222", "1", "dbo", "parent", "NO_ACTION", "NO_ACTION", "1", "parent_id", "id"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLForeignKeyRowsForTest(fkB): %v", err)
+	}
+	if !slices.Equal(fkA, fkB) {
+		t.Fatalf("system-named foreign keys differed after table rebuild:\nA=%v\nB=%v", fkA, fkB)
+	}
+	fkNamedLiteralSys, err := migrate.GroupMSSQLForeignKeyRowsForTest([][]string{
+		{"903", "child", "sys", "0", "dbo", "parent", "NO_ACTION", "NO_ACTION", "1", "parent_id", "id"},
+	})
+	if err != nil {
+		t.Fatalf("GroupMSSQLForeignKeyRowsForTest(fkNamedLiteralSys): %v", err)
+	}
+	if slices.Equal(fkA, fkNamedLiteralSys) {
+		t.Fatalf("user-named FK 'sys' collided with system-named FK: %v", fkA)
+	}
+}
