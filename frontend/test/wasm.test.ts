@@ -118,8 +118,9 @@ describe("wasm island", () => {
 		expect(contract).toEqual({ hostId: el.id, props: "{}" });
 	});
 
-	test("passes an empty JSON object when the props attribute is present but empty", async () => {
+	test("rejects an empty props attribute", async () => {
 		installStubs(() => Promise.resolve({ ok: true }));
+		const spy = vi.spyOn(console, "error").mockImplementation(() => {});
 		const entry = "example/shop/stock/islands/ticker/ticker.wasm";
 		defineIslands({ [entry]: wasmLoader(entry) });
 		const el = document.createElement("spira-island");
@@ -129,11 +130,11 @@ describe("wasm island", () => {
 		el.innerHTML = "<span>fallback</span>";
 		document.body.append(el);
 
-		await vi.waitFor(() => {
-			expect(runCalls.length).toBe(1);
-		});
-		const contract: unknown = Reflect.get(globalThis, "__spiraIsland");
-		expect(contract).toEqual({ hostId: el.id, props: "{}" });
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(spy).toHaveBeenCalledTimes(1);
+		expect(runCalls.length).toBe(0);
+		expect(el.querySelector("span")?.textContent).toBe("fallback");
 	});
 
 	test("a failed fetch keeps the fallback and logs one error naming the entry", async () => {

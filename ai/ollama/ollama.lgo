@@ -117,7 +117,12 @@ type exchange struct {
 	payload []byte
 	limit   int64
 }
-func send[T envelope](ctx context.Context, c *Client, x exchange) (T, error) {
+
+type errorEnvelope struct {
+	Error string `json:"error"`
+}
+
+func send[T any](ctx context.Context, c *Client, x exchange) (T, error) {
 	var zero T
 	return resilience.Do[T](ctx, c.Policy, func(actx context.Context) (T, error) {
 		value, err := post[T](actx, c, x)
@@ -135,7 +140,7 @@ func callerFault(err error) bool {
 	return errors.Is(err, ErrProviderRejected)
 }
 
-func post[T envelope](ctx context.Context, c *Client, x exchange) (T, error) {
+func post[T any](ctx context.Context, c *Client, x exchange) (T, error) {
 	var zero T
 	status, body, err := c.do(ctx, x.path, x.payload)
 	if err != nil {
@@ -152,12 +157,13 @@ func post[T envelope](ctx context.Context, c *Client, x exchange) (T, error) {
 	if err != nil {
 		return zero, ErrProviderError.Wrap(fmt.Errorf("read response: %w", err))
 	}
+	var env errorEnvelope
+	if err := json.Unmarshal(data, &env); err == nil && env.Error != "" {
+		return zero, ErrProviderError.Wrap(&statusDetail{status: status, length: len(env.Error)})
+	}
 	var out T
 	if err := json.Unmarshal(data, &out); err != nil {
 		return zero, ErrProviderError.Wrap(fmt.Errorf("decode response: %w", err))
-	}
-	if detail := out.providerError(); detail != "" {
-		return zero, ErrProviderError.Wrap(&statusDetail{status: status, length: len(detail)})
 	}
 	return out, nil
 }
@@ -222,6 +228,7 @@ func yieldLine(text []byte, indexer *partIndexer, done *bool) iter.Seq2[ai.Chunk
 	for chunk, err := range handleLine(text, indexer, done) {
 		yield chunk, err
 		if err != nil {
+			*done = true
 			return
 		}
 	}

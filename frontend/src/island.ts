@@ -11,7 +11,8 @@ export type IslandMount = (
 	target: HTMLElement,
 	component: unknown,
 	props: Record<string, unknown>,
-	raw: string,
+	rawProps?: string,
+	onError?: (error: unknown) => void,
 ) => IslandCleanup | undefined;
 
 export function tableFromGlob(modules: Record<string, unknown>): IslandTable {
@@ -28,23 +29,23 @@ type Adapter = { ext: string; mount: IslandMount };
 const adapters: Adapter[] = [
 	{
 		ext: ".react.tsx",
-		mount: (target, component, props, raw) =>
-			reactAdapter.mount(target, component, props, raw),
+		mount: (target, component, props) =>
+			reactAdapter.mount(target, component, props),
 	},
 	{
 		ext: ".solid.tsx",
-		mount: (target, component, props, raw) =>
-			solidAdapter.mount(target, component, props, raw),
+		mount: (target, component, props) =>
+			solidAdapter.mount(target, component, props),
 	},
 	{
 		ext: ".svelte",
-		mount: (target, component, props, raw) =>
-			svelteAdapter.mount(target, component, props, raw),
+		mount: (target, component, props) =>
+			svelteAdapter.mount(target, component, props),
 	},
 	{
 		ext: ".wasm",
-		mount: (target, component, props, raw) =>
-			wasmAdapter.mount(target, component, props, raw),
+		mount: (target, component, props, rawProps, onError) =>
+			wasmAdapter.mount(target, component, props, rawProps, onError),
 	},
 ];
 
@@ -60,9 +61,6 @@ function adapterFor(entry: string): Adapter {
 }
 
 function parseProps(raw: string): Record<string, unknown> | null {
-	if (raw === "") {
-		return {};
-	}
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
@@ -83,6 +81,7 @@ export class SpiraIslandElement extends HTMLElement {
 	private cleanup: IslandCleanup | null = null;
 	private disposeQueued = false;
 	private loadToken = 0;
+	private disposeToken = 0;
 
 	connectedCallback(): void {
 		this.cancelPendingDispose();
@@ -135,6 +134,7 @@ export class SpiraIslandElement extends HTMLElement {
 				return;
 			}
 			this.disposeQueued = false;
+			this.disposeToken += 1;
 			this.cleanup?.();
 			this.cleanup = null;
 			this.mounted = false;
@@ -181,7 +181,7 @@ export class SpiraIslandElement extends HTMLElement {
 	private async load(
 		entry: string,
 		props: Record<string, unknown>,
-		raw: string,
+		rawProps: string,
 		token: number,
 	): Promise<void> {
 		const loader = islandTable.get(entry);
@@ -195,16 +195,36 @@ export class SpiraIslandElement extends HTMLElement {
 				return;
 			}
 			const adapter = adapterFor(entry);
+			const fallback = Array.from(this.childNodes);
 			const isWasm = entry.endsWith(".wasm");
 			if (!isWasm) {
-				for (const child of Array.from(this.childNodes)) {
+				for (const child of fallback) {
 					child.remove();
 				}
 			}
-			const cleanup = adapter.mount(this, module.default, props, raw);
+			const errorToken = this.disposeToken;
+			const onError = (error: unknown): void => {
+				if (errorToken !== this.disposeToken) {
+					return;
+				}
+				console.error(`spira-island: failed to mount island "${entry}"`, error);
+				if (this.isConnected && this.childNodes.length === 0) {
+					this.append(...fallback);
+				}
+			};
+			const cleanup = adapter.mount(
+				this,
+				module.default,
+				props,
+				rawProps,
+				onError,
+			);
 			this.mounted = true;
 			if (typeof cleanup === "function") {
 				this.cleanup = cleanup;
+			}
+			if (!this.isConnected) {
+				this.scheduleDispose();
 			}
 		} catch (error) {
 			console.error(`spira-island: failed to mount island "${entry}"`, error);
