@@ -6,8 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
+
+	"logos/sync"
 
 	"github.com/gosuda/spira/ai"
 	"github.com/gosuda/spira/ai/ollama"
@@ -17,11 +18,15 @@ func ask() ai.Request {
 	return ai.Request{Messages: []ai.Message{{Role: ai.RoleUser, Parts: []ai.Part{ai.Text{Text: "hi"}}}}}
 }
 
-func serveEnvelopes(t *testing.T, status int, bodies ...string) (*httptest.Server, *atomic.Int32) {
+func serveEnvelopes(t *testing.T, status int, bodies ...string) (*httptest.Server, *sync.Locked[int]) {
 	t.Helper()
-	var n atomic.Int32
+	var n sync.Locked[int]
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		i := int(n.Add(1))
+		i := 0
+		n.WithLock(func(v *int) {
+			*v++
+			i = *v
+		})
 		w.Header().Set("Content-Type", "application/json")
 		if status != http.StatusOK {
 			w.WriteHeader(status)
@@ -36,6 +41,14 @@ func serveEnvelopes(t *testing.T, status int, bodies ...string) (*httptest.Serve
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &n
+}
+
+func count(n *sync.Locked[int]) int {
+	v := 0
+	n.WithLock(func(p *int) {
+		v = *p
+	})
+	return v
 }
 
 func TestEmbedClassifiesA200ErrorEnvelope(t *testing.T) {
@@ -61,7 +74,7 @@ func TestChatRetriesA200EnvelopeThenSucceeds(t *testing.T) {
 	if _, err := testClient(srv).Chat(context.Background(), ask()); err != nil {
 		t.Fatalf("chat: %v", err)
 	}
-	if got := n.Load(); got != 2 {
+	if got := count(n); got != 2 {
 		t.Fatalf("requests = %d, want 2", got)
 	}
 }
@@ -72,7 +85,7 @@ func TestEmbedRetriesA200EnvelopeThenFails(t *testing.T) {
 	if !errors.Is(err, ollama.ErrProviderError) {
 		t.Fatalf("err = %v, want the provider error", err)
 	}
-	if got := n.Load(); got < 2 {
+	if got := count(n); got < 2 {
 		t.Fatalf("requests = %d, want the attempt retried", got)
 	}
 }
@@ -83,7 +96,7 @@ func TestChatKeepsANonRetryableRejection(t *testing.T) {
 	if !errors.Is(err, ollama.ErrProviderRejected) {
 		t.Fatalf("err = %v, want the non-retryable rejection", err)
 	}
-	if got := n.Load(); got != 1 {
+	if got := count(n); got != 1 {
 		t.Fatalf("requests = %d, want 1", got)
 	}
 }
