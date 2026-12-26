@@ -1,0 +1,56 @@
+package bus_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/gosuda/spira/bus"
+)
+
+func TestCompactionKeepsTheSurvivingSubscribers(t *testing.T) {
+	topic := bus.NewTopic[int](2)
+	const total, cancelled = 40, 20
+
+	channels := make([]<-chan int, total)
+	stops := make([]context.CancelFunc, total)
+	for i := range channels {
+		ctx, stop := context.WithCancel(context.Background())
+		stops[i] = stop
+		channels[i] = topic.Subscribe(ctx)
+	}
+
+	for i := range cancelled {
+		stops[i]()
+	}
+	for i := range cancelled {
+		awaitClosed(t, i, channels[i])
+	}
+
+	topic.Publish(7)
+	for i := cancelled; i < total; i++ {
+		select {
+		case v := <-channels[i]:
+			if v != 7 {
+				t.Fatalf("subscriber %d received %d after compaction, want 7", i, v)
+			}
+		default:
+			t.Fatalf("subscriber %d received nothing after compaction", i)
+		}
+	}
+	for _, stop := range stops {
+		stop()
+	}
+}
+
+func awaitClosed(t *testing.T, i int, ch <-chan int) {
+	t.Helper()
+	select {
+	case _, ok := <-ch:
+		if ok {
+			t.Fatalf("cancelled subscriber %d received a value instead of a close", i)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("cancelled subscriber %d was never closed, so its slot was not detached", i)
+	}
+}
