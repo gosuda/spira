@@ -994,3 +994,31 @@ func TestLaterInsideAllowedParentsRenders(t *testing.T) {
 		}
 	}
 }
+
+func TestLaterInGroupOrFallbackInsideRawTextIsRejected(t *testing.T) {
+	for _, parent := range []string{"textarea", "title", "script", "style", "TextArea"} {
+		shapes := []struct {
+			name string
+			node view.Node
+		}{
+			{name: "group", node: view.El(parent, view.Group{Nodes: []view.Node{tableRowLater()}})},
+			{name: "fallback", node: view.El("div", &view.Later{Fallback: view.El(parent, tableRowLater()), Resolve: func(context.Context) (view.Node, error) { return view.T("x"), nil }})},
+		}
+		for _, shape := range shapes {
+			var b bytes.Buffer
+			err := view.Render(t.Context(), &b, shape.node)
+			if err == nil {
+				t.Fatalf("Later in %s inside <%s> rendered without error", shape.name, parent)
+				return
+			}
+			if !strings.Contains(err.Error(), parent) {
+				t.Fatalf("Later in %s inside <%s>: error %q, want it to contain %q", shape.name, parent, err.Error(), parent)
+				return
+			}
+			if shape.name == "group" && strings.Contains(b.String(), "spira-slot") {
+				t.Fatalf("Later in %s inside <%s> wrote a slot element despite the error: %q", shape.name, parent, b.String())
+				return
+			}
+		}
+	}
+}
