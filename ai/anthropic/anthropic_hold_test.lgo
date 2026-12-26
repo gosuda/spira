@@ -1,0 +1,107 @@
+package anthropic_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"logos/sync"
+
+	"github.com/gosuda/spira/ai/anthropic"
+	"github.com/gosuda/spira/fault"
+	"github.com/gosuda/spira/resilience"
+)
+
+func callCount(c *sync.Locked[int]) int {
+	n := 0
+	c.WithLock(func(v *int) { n = *v })
+	return n
+}
+
+func TestRetryHoldOutlivesTheAttemptTimeout(t *testing.T) {
+	var calls sync.Locked[int]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := 0
+		calls.WithLock(func(v *int) { *v++; n = *v })
+		if n == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+			if _, err := io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`); err != nil {
+				t.Errorf("write rejection: %v", err)
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := io.WriteString(w, answerBody); err != nil {
+			t.Errorf("write answer: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy: resilience.Policy{
+			Timeout: 200 * time.Millisecond,
+			Retry:   resilience.Retry{Attempts: 2, Base: time.Millisecond, Max: 2 * time.Second},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := client.Chat(ctx, ask()); err != nil {
+		t.Fatalf("chat after a one second hold against a 200ms attempt: %v", err)
+	}
+	if callCount(&calls) != 2 {
+		t.Fatalf("provider calls = %d, want exactly 2", callCount(&calls))
+	}
+}
+
+func TestRetryHoldNeverRunsWhileTheCircuitIsOpen(t *testing.T) {
+	var calls sync.Locked[int]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.WithLock(func(v *int) { *v++ })
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		if _, err := io.WriteString(w, `{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}`); err != nil {
+			t.Errorf("write rejection: %v", err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client := &anthropic.Client{
+		BaseURL: srv.URL,
+		Key:     "test-key",
+		HTTP:    srv.Client(),
+		Policy: resilience.Policy{
+			Retry:  resilience.Retry{Attempts: 2, Base: 1 * time.Millisecond, Max: 2 * time.Second},
+			Breaker: &resilience.Breaker{Window: 1, FailureRate: 0.5, OpenFor: time.Hour},
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := client.Chat(ctx, ask())
+	elapsed := time.Since(start)
+	if !errors.Is(err, resilience.ErrCircuitOpen) {
+		t.Fatalf("chat error = %v, want resilience.ErrCircuitOpen", err)
+	}
+	got := fault.Of(err)
+	if got == nil {
+		t.Fatalf("classified fault = %v, want resilience.ErrCircuitOpen", got)
+		return
+	}
+	if !errors.Is(got, resilience.ErrCircuitOpen) {
+		t.Fatalf("classified fault = %v, want resilience.ErrCircuitOpen", got)
+	}
+	if elapsed >= 400*time.Millisecond {
+		t.Fatalf("elapsed = %v, want < 400ms", elapsed)
+	}
+	if callCount(&calls) != 1 {
+		t.Fatalf("provider calls = %d, want exactly 1", callCount(&calls))
+	}
+}
