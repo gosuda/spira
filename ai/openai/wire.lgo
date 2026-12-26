@@ -307,7 +307,33 @@ func (e *embedResponse) vectors() ([][]float32, error) {
 		if d.Index < 0 || int(d.Index) >= len(out) {
 			return nil, fmt.Errorf("ai/openai: embedding index %d is outside the %d vectors of the answer", d.Index, len(out))
 		}
+		if out[d.Index] != nil {
+			return nil, fmt.Errorf("ai/openai: embedding index %d is repeated in the answer", d.Index)
+		}
 		out[d.Index] = d.Embedding
 	}
+	if err := checkEmbeddingShape(out); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func checkEmbeddingShape(out [][]float32) error {
+	for i, v := range out {
+		if v == nil {
+			return fmt.Errorf("ai/openai: embedding index %d is missing from the answer", i)
+		}
+	}
+	if len(out) > 0 {
+		dim := len(out[0])
+		if dim == 0 {
+			return fmt.Errorf("ai/openai: embedding 0 has dimension 0")
+		}
+		for i, v := range out {
+			if len(v) != dim {
+				return fmt.Errorf("ai/openai: embedding %d has dimension %d, want %d", i, len(v), dim)
+			}
+		}
+	}
+	return nil
 }
