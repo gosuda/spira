@@ -28,10 +28,10 @@ func TestShrinkingTheWindowStartsANewHistory(t *testing.T) {
 }
 
 func TestGrowingTheWindowStartsANewHistory(t *testing.T) {
-	brk := &resilience.Breaker{Window: 1, FailureRate: 1, OpenFor: time.Hour}
+	brk := &resilience.Breaker{Window: 2, FailureRate: 1, OpenFor: time.Hour}
 	pol := resilience.Policy{Timeout: time.Second, Breaker: brk}
-	if _, err := resilience.Do(t.Context(), pol, succeeding); err != nil {
-		t.Fatalf("first success: %v", err)
+	if _, err := resilience.Do(t.Context(), pol, failing); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want boom", err)
 	}
 	brk.Window = 3
 	for i := range 2 {
@@ -40,7 +40,7 @@ func TestGrowingTheWindowStartsANewHistory(t *testing.T) {
 		}
 	}
 	if _, err := resilience.Do(t.Context(), pol, succeeding); err != nil {
-		t.Fatalf("a two-of-three window tripped early: %v", err)
+		t.Fatalf("a two-of-three window must not trip, but a retained history would have tripped it: %v", err)
 	}
 }
 
