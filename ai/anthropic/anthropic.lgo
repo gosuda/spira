@@ -620,3 +620,14 @@ func (s *streamState) final() ai.Chunk {
 func inputTokens(u wireUsage) int32 {
 	return u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens
 }
+
+func retryBackoff(r resilience.Retry, retries int) time.Duration {
+	c := r.Base
+	for range retries {
+		if c > r.Max/2 {
+			return r.Max
+		}
+		c *= 2
+	}
+	return min(c, r.Max)
+}
