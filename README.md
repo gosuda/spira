@@ -229,8 +229,6 @@ just gate      # toolchain sql-check build lint test web e2e slop
 just eject     # isolated logos eject (or `just eject <dir>`), upstream go build + route parity
 ```
 
-`just stabilization` runs the promoted [#84](https://github.com/gosuda/spira/issues/84) acceptance probes across Go and Vitest directly; all probes also execute as part of the default `just gate` suite.
-
 `just engines` runs the `TestEngine*` tests, selected with `-run Engine` and failing without their DSN, against digest-pinned PostgreSQL, MySQL and SQL Server containers through `scripts/engines.sh`; it requires Docker. `logos.toml` forbids cgo, and the test recipe keeps `-race`.
 
 ### Contributing

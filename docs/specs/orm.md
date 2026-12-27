@@ -107,6 +107,7 @@ func (s *Session) Tx() *db.Tx
 - On MySQL, `Flush` MUST quote each identifier with backticks.
 - On SQL Server, `Flush` MUST quote each identifier with square brackets.
 - Identifiers MUST come only from the `Table` value and the `col` tags.
+- Each mapped column MUST identify a distinct database column under the session dialect (and under the active database's `DATABASE_DEFAULT` collation on SQL Server); duplicate column mappings MUST fail with `db.shape_mismatch` before executing writes.
 - Reads MUST use the generated query functions, except `Get`.
 
 ## Errors

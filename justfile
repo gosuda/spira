@@ -182,14 +182,3 @@ engines:
         GOWORK=off go -C tools mod download
     fi
     ./scripts/engines.sh logos test -tags engines -count=1 -v -run Engine ./db/... ./orm/... ./ai/session/... ./ai/rag/... ./migrate/... ./cmd/sqlc-gen-spira/... ./cmd/spira/...
-
-stabilization:
-    #!/usr/bin/env bash
-    set -eu
-    status=0
-    if [[ -z "${SQLC_BIN:-}" ]]; then
-        GOWORK=off go -C tools mod download
-    fi
-    logos test -race -count=1 ./client ./cmd/sqlc-gen-spira ./example/shop/cart ./migrate ./orm ./view || status=1
-    pnpm --dir frontend exec vitest run test/slot-order.test.ts || status=1
-    exit "$status"
