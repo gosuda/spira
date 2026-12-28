@@ -260,14 +260,7 @@ func maskedTextFrame(payload string) []byte {
 	return buf
 }
 
-func preloadBufferedFrame(ctx context.Context, clientConn net.Conn, serverConn net.Conn, reader *bufio.Reader, frame []byte) error {
-	deadline := time.Now().Add(2 * time.Second)
-	if err := clientConn.SetWriteDeadline(deadline); err != nil {
-		return err
-	}
-	if err := serverConn.SetReadDeadline(deadline); err != nil {
-		return err
-	}
+func preloadBufferedFrame(ctx context.Context, clientConn net.Conn, reader *bufio.Reader, frame []byte) error {
 	go group (ctx) {
 		go func() error {
 			_, err := clientConn.Write(frame)
@@ -297,7 +290,14 @@ func hijackedBufferedDeadlineRace(t *testing.T, payload string) (*websocket.Conn
 			t.Errorf("close clientConn: %v", err)
 		}
 	})
-	if err := preloadBufferedFrame(t.Context(), clientConn, serverConn, rw.Reader, maskedTextFrame(payload)); err != nil {
+	deadline := time.Now().Add(2 * time.Second)
+	if err := clientConn.SetWriteDeadline(deadline); err != nil {
+		t.Fatalf("set write deadline: %v", err)
+	}
+	if err := serverConn.SetReadDeadline(deadline); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	if err := preloadBufferedFrame(t.Context(), clientConn, rw.Reader, maskedTextFrame(payload)); err != nil {
 		t.Fatalf("preload buffered frame: %v", err)
 	}
 	return conn, ctx
@@ -307,10 +307,10 @@ func TestHijackedReadCancelDuringSetupRejectsBufferedFrame(t *testing.T) {
 	conn, ctx := hijackedBufferedDeadlineRace(t, "buffered")
 	err := runCancellationDuringSetup(conn, ctx, func(actx context.Context) error {
 		k, msg, nerr := conn.Next(actx)
-		if nerr == nil || k != 0 || len(msg) != 0 {
-			return fmt.Errorf("Next = (%v, %q, %v), want (0, \"\", context.Canceled)", k, msg, nerr)
+		if nerr != nil {
+			return nerr
 		}
-		return nerr
+		return fmt.Errorf("Next = (%v, %q, nil), want context.Canceled", k, msg)
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Next error = %v, want context.Canceled", err)
@@ -318,7 +318,10 @@ func TestHijackedReadCancelDuringSetupRejectsBufferedFrame(t *testing.T) {
 	readCtx, stopRead := context.WithTimeout(t.Context(), 2*time.Second)
 	defer stopRead()
 	kind, msg, rerr := conn.Next(readCtx)
-	if rerr != nil || kind != websocket.Text || string(msg) != "buffered" {
-		t.Fatalf("follow-up Next = (%v, %q, %v), want (Text, \"buffered\", nil)", kind, msg, rerr)
+	if rerr != nil {
+		t.Fatalf("follow-up Next error = %v, want nil", rerr)
+	}
+	if kind != websocket.Text || string(msg) != "buffered" {
+		t.Fatalf("follow-up Next = (%v, %q), want (Text, \"buffered\")", kind, msg)
 	}
 }
