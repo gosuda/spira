@@ -382,16 +382,10 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 		if cerr := ctx.Err(); cerr != nil {
 			return 0, nil, cerr
 		}
-		if c.stream != nil {
-			defer c.joinStreamCancellation(ctx, &err)()
-		} else {
-			if err := c.readDeadline(ctx); err != nil {
-				return 0, nil, err
-			}
-			stop, fired := c.interruptConnRead(ctx)
-			defer stop()
-			return c.nextHijacked(ctx, fired)
+		if c.stream == nil {
+			return c.nextHijacked(ctx)
 		}
+		defer c.joinStreamCancellation(ctx, &err)()
 	}
 	if err := c.readDeadline(ctx); err != nil {
 		if c.stream != nil && ctx.Err() != nil {
@@ -399,10 +393,21 @@ func (c *Conn) Next(ctx context.Context) (messageKind Kind, message []byte, err 
 		}
 		return 0, nil, err
 	}
+	if cerr := ctx.Err(); cerr != nil {
+		return 0, nil, cerr
+	}
 	return c.nextMessage(ctx)
 }
 
-func (c *Conn) nextHijacked(ctx context.Context, fired func() bool) (Kind, []byte, error) {
+func (c *Conn) nextHijacked(ctx context.Context) (Kind, []byte, error) {
+	if err := c.readDeadline(ctx); err != nil {
+		return 0, nil, err
+	}
+	stop, fired := c.interruptConnRead(ctx)
+	defer stop()
+	if cerr := ctx.Err(); cerr != nil {
+		return 0, nil, cerr
+	}
 	k, payload, err := c.nextMessage(ctx)
 	if err != nil && fired() && ctx.Err() != nil {
 		return 0, nil, errors.Join(ctx.Err(), c.closeConn())
@@ -639,7 +644,7 @@ func (c *Conn) joinStreamCancellation(ctx context.Context, operationErr *error) 
 		if closeErr != nil {
 			*operationErr = errors.Join(*operationErr, closeErr)
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(*operationErr, ctxErr) {
 			*operationErr = errors.Join(*operationErr, ctxErr)
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -246,5 +247,78 @@ func TestHijackedWriteCancelDuringSetupStaysInterrupted(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("WriteText error = %v, want context.Canceled", err)
+	}
+}
+
+func maskedTextFrame(payload string) []byte {
+	key := [4]byte{0x37, 0xfa, 0x21, 0x3d}
+	buf := make([]byte, 0, 6+len(payload))
+	buf = append(buf, 0x81, 0x80|byte(len(payload)), key[0], key[1], key[2], key[3])
+	for i := range len(payload) {
+		buf = append(buf, payload[i]^key[i%4])
+	}
+	return buf
+}
+
+func preloadBufferedFrame(ctx context.Context, clientConn net.Conn, serverConn net.Conn, reader *bufio.Reader, frame []byte) error {
+	deadline := time.Now().Add(2 * time.Second)
+	if err := clientConn.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	if err := serverConn.SetReadDeadline(deadline); err != nil {
+		return err
+	}
+	go group (ctx) {
+		go func() error {
+			_, err := clientConn.Write(frame)
+			return err
+		}()
+		go func() error {
+			_, err := reader.Peek(len(frame))
+			return err
+		}()
+	}
+	return nil
+}
+
+func hijackedBufferedDeadlineRace(t *testing.T, payload string) (*websocket.Conn, context.Context) {
+	t.Helper()
+	serverConn, clientConn := net.Pipe()
+	rw := bufio.NewReadWriter(bufio.NewReader(serverConn), bufio.NewWriter(serverConn))
+	ctx, cancel := context.WithCancel(t.Context())
+	probe := newDeadlineSetupRaceConn(serverConn, cancel)
+	conn := websocket.ServeHijacked(probe, rw, "", 1024)
+	t.Cleanup(func() {
+		cancel()
+		if err := conn.Close(); err != nil {
+			t.Errorf("close ws conn: %v", err)
+		}
+		if err := clientConn.Close(); err != nil {
+			t.Errorf("close clientConn: %v", err)
+		}
+	})
+	if err := preloadBufferedFrame(t.Context(), clientConn, serverConn, rw.Reader, maskedTextFrame(payload)); err != nil {
+		t.Fatalf("preload buffered frame: %v", err)
+	}
+	return conn, ctx
+}
+
+func TestHijackedReadCancelDuringSetupRejectsBufferedFrame(t *testing.T) {
+	conn, ctx := hijackedBufferedDeadlineRace(t, "buffered")
+	err := runCancellationDuringSetup(conn, ctx, func(actx context.Context) error {
+		k, msg, nerr := conn.Next(actx)
+		if nerr == nil || k != 0 || len(msg) != 0 {
+			return fmt.Errorf("Next = (%v, %q, %v), want (0, \"\", context.Canceled)", k, msg, nerr)
+		}
+		return nerr
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Next error = %v, want context.Canceled", err)
+	}
+	readCtx, stopRead := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stopRead()
+	kind, msg, rerr := conn.Next(readCtx)
+	if rerr != nil || kind != websocket.Text || string(msg) != "buffered" {
+		t.Fatalf("follow-up Next = (%v, %q, %v), want (Text, \"buffered\", nil)", kind, msg, rerr)
 	}
 }
